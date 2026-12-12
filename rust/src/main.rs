@@ -10,11 +10,14 @@ mod launcher;
 mod machine;
 mod panel;
 mod prefs;
+mod screenshot;
 mod service;
 mod storage;
 mod symbols;
 mod timestamp;
+mod toast;
 mod translate;
+mod translated_image;
 mod wire;
 
 mod app;

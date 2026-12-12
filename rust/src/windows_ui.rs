@@ -98,6 +98,38 @@ pub struct Frame {
     pub y: f32,
 }
 impl Frame {
+    pub fn button(&self, c: &Canvas, r: crate::drawing::Rect, label: &str, primary: bool) {
+        let hover = self.over(r.left, r.top, r.right - r.left, r.bottom - r.top);
+        c.fill(
+            r,
+            6.,
+            match (primary, hover) {
+                (true, true) => 0xb0adf0,
+                (true, false) => 0x8e8cd8,
+                (false, true) => 0x322e44,
+                _ => 0x3a3650,
+            },
+        );
+        if !primary && !hover {
+            c.fill(
+                rect(
+                    r.left + 1.,
+                    r.top + 1.,
+                    r.right - r.left - 2.,
+                    r.bottom - r.top - 2.,
+                ),
+                5.,
+                0x211e2c,
+            );
+        }
+        c.text(
+            label,
+            r,
+            if primary { Font::Heading } else { Font::Label },
+            Align::Center,
+            if primary { 0x17151f } else { 0xf2f1fa },
+        );
+    }
     pub fn over(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
         self.x >= x && self.x < x + w && self.y >= y && self.y < y + h
     }
@@ -126,6 +158,7 @@ pub trait Content {
     fn draw(&mut self, c: &Canvas, frame: Frame);
     fn click(&mut self, frame: Frame) -> Result<()>;
     fn refresh(&mut self) {}
+    fn scroll(&mut self, _frame: Frame, _dir: f32, _ctrl: bool, _shift: bool) {}
 }
 pub fn preview(
     path: &std::path::Path,
@@ -239,6 +272,14 @@ pub fn open(
                                 );
                             }
                         }
+                    }
+                    WM_MOUSEWHEEL => {
+                        let mut p = coordinates(lp);
+                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p);
+                        frame.x = p.x as f32 / scale;
+                        frame.y = p.y as f32 / scale;
+                        let delta = (wp.0 >> 16) as i16 as f32 / 120.;
+                        content.scroll(frame, delta, wp.0 & 8 != 0, wp.0 & 4 != 0);
                     }
                     WM_TIMER => content.refresh(),
                     _ => return None,

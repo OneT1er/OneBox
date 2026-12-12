@@ -27,6 +27,7 @@ pub enum Source {
 pub struct Output {
     pub text: String,
     pub image: Option<Vec<u8>>,
+    picture: bool,
 }
 pub type Outcome = std::result::Result<Output, String>;
 
@@ -105,21 +106,8 @@ pub fn show(owner: HWND, result: Outcome) -> Result<()> {
         }
         Ok(output) => output,
     };
-    if let Some(png) = output.image {
-        let answer = unsafe {
-            MessageBoxW(
-                Some(owner),
-                w!("是否复制翻译后的图片？选择“否”查看译文。"),
-                w!("OneBox · 图片翻译"),
-                MB_YESNOCANCEL,
-            )
-        };
-        if answer == IDYES {
-            return clipboard::write_png(owner, &png);
-        }
-        if answer != IDNO || output.text.is_empty() {
-            return Ok(());
-        }
+    if output.picture {
+        return crate::translated_image::show(owner, output.text, output.image);
     }
     let text = output.text.replace("\r\n", "\n").replace('\n', "\r\n");
     let fields = [Field {
@@ -206,6 +194,7 @@ impl Client {
                 Ok(Output {
                     text: result,
                     image: None,
+                    picture: false,
                 })
             }
             Source::Image(bytes) => {
@@ -282,7 +271,11 @@ fn extract(data: &Value, picture: bool) -> Outcome {
     if text.is_empty() && image.is_none() {
         return Err("服务未返回翻译结果".into());
     }
-    Ok(Output { text, image })
+    Ok(Output {
+        text,
+        image,
+        picture,
+    })
 }
 
 struct Http(*mut c_void);

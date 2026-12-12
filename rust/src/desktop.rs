@@ -16,6 +16,7 @@ pub const FIRST_DEVICE: i32 = 0xb000;
 pub const TRANSLATE: i32 = 0xbfff;
 pub const IMAGE_TRANSLATE: i32 = 0xbfd1;
 pub const CLIPBOARD: i32 = 0xbfd0;
+pub const SCREENSHOT: i32 = 0xbffe;
 
 pub fn exe_name(hwnd: HWND) -> Option<(u32, String)> {
     use windows::{Win32::System::Threading::*, core::PWSTR};
@@ -213,8 +214,12 @@ pub fn open(path: &str) -> Result<()> {
 }
 
 #[derive(Default)]
-pub struct Hotkeys(Vec<i32>);
+pub struct Hotkeys(Vec<(i32, u32)>);
 impl Hotkeys {
+    pub fn registered(&self, id: i32, lp: LPARAM) -> bool {
+        let encoded = (lp.0 as u32).rotate_left(16);
+        self.0.contains(&(id, encoded & 0x000f_ffff))
+    }
     fn register(&mut self, hwnd: HWND, id: i32, key: Option<u32>) -> bool {
         let Some(value) = key.filter(|n| n & 0xffff != 0) else {
             return true;
@@ -223,11 +228,11 @@ impl Hotkeys {
         if unsafe { RegisterHotKey(Some(hwnd), id, mods, value & 0xffff) }.is_err() {
             return false;
         }
-        self.0.push(id);
+        self.0.push((id, value));
         true
     }
     pub fn clear(&mut self, hwnd: HWND) {
-        for id in self.0.drain(..) {
+        for (id, _) in self.0.drain(..) {
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
@@ -236,6 +241,7 @@ impl Hotkeys {
     pub fn refresh(&mut self, hwnd: HWND, devices: &[Device]) -> bool {
         self.clear(hwnd);
         let mut ok = true;
+        ok &= self.register(hwnd, SCREENSHOT, prefs::number("Screenshot.Hotkey"));
         if prefs::module("Clipboard") {
             ok &= self.register(hwnd, CLIPBOARD, prefs::number("Clipboard.Hotkey"));
         }

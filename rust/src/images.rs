@@ -17,6 +17,36 @@ fn factory() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
+pub fn thumbnail(data: &[u8], max: u32) -> Result<IWICBitmap> {
+    if data.is_empty() || data.len() > MAX_BYTES {
+        return Err(Error::from(E_INVALIDARG));
+    }
+    unsafe {
+        let wic = factory()?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(data)?;
+        let decoder =
+            wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 || w as u64 * h as u64 > MAX_BYTES as u64 / 4 {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let factor = (max as f64 / w.max(h) as f64).min(1.);
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &frame,
+            ((w as f64 * factor) as u32).max(1),
+            ((h as f64 * factor) as u32).max(1),
+            WICBitmapInterpolationModeFant,
+        )?;
+        let pixels = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &scaler)?;
+        // Own the decoded pixels before the source buffer is released.
+        wic.CreateBitmapFromSource(&pixels, WICBitmapCacheOnLoad)
+    }
+}
+
 pub fn copy_global(memory: HGLOBAL) -> Result<Vec<u8>> {
     unsafe {
         let len = GlobalSize(memory);

@@ -4,13 +4,17 @@ use crate::{
     drawing::Canvas,
     machine,
     panel::{self, Panel},
-    prefs, service, translate,
+    prefs, screenshot, service, translate,
     view::{self, Action, Hit, View},
     wire::Snapshot,
 };
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +32,7 @@ use windows::{
 };
 
 enum Event {
+    Screenshot(screenshot::Report),
     Region(Result<Option<Vec<u8>>>),
     Translated(translate::Outcome),
     Plans(Vec<machine::Plan>),
@@ -64,6 +69,9 @@ enum Drag {
 }
 
 pub struct App {
+    shooting: Arc<AtomicBool>,
+    watch: Option<screenshot::Watch>,
+    toast: Option<HWND>,
     history: crate::history::History,
     hwnd: HWND,
     panel: Panel,
@@ -125,6 +133,9 @@ impl App {
             });
         }
         Self {
+            shooting: Arc::default(),
+            watch: None,
+            toast: None,
             history: crate::history::History::new(view.temp && smoke.is_none()),
             hwnd,
             panel,
@@ -161,6 +172,13 @@ impl App {
 
     pub fn init(&mut self) -> Result<()> {
         if self.smoke.is_none() {
+            let sender = self.sender.clone();
+            match screenshot::Watch::start(self.shooting.clone(), move |result| {
+                let _ = sender.send(Event::Screenshot(result));
+            }) {
+                Ok(watch) => self.watch = watch,
+                Err(_) => self.note("外部截图目录不可用"),
+            }
             self.activate = Some(unsafe { CreateEventW(None, false, false, crate::ACTIVATE)? });
             if prefs::module("Clipboard") {
                 match clipboard::HistoryWorker::start() {
@@ -407,6 +425,17 @@ impl App {
         let mut redraw = self.panel.tick(now);
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Screenshot(result) => {
+                    if let Some(old) = self.toast.take()
+                        && unsafe { IsWindow(Some(old)).as_bool() }
+                    {
+                        crate::windows_ui::close(old);
+                    }
+                    match crate::toast::show(self.hwnd, result) {
+                        Ok(hwnd) => self.toast = Some(hwnd),
+                        Err(err) => self.error(err),
+                    }
+                }
                 Event::Region(outcome) => {
                     self.selecting = false;
                     match outcome {
@@ -545,7 +574,9 @@ impl App {
             self.view.audio_closed,
             self.view.metrics_closed,
         ) = old;
-        crate::chart::preview(&dir.join("chart.bmp"), self.history.data.clone())
+        crate::chart::preview(&dir.join("chart.bmp"), self.history.data.clone())?;
+        crate::toast::preview(dir)?;
+        crate::translated_image::preview(dir)
     }
     fn snapshot(&self, path: &std::path::Path) {
         if self
@@ -795,6 +826,15 @@ impl App {
     }
     fn hotkey(&mut self, id: i32) -> Result<()> {
         match id {
+            SCREENSHOT if !self.shooting.swap(true, Ordering::AcqRel) => {
+                let sender = self.sender.clone();
+                let active = self.shooting.clone();
+                thread::spawn(move || {
+                    let result = screenshot::take();
+                    active.store(false, Ordering::Release);
+                    let _ = sender.send(Event::Screenshot(result));
+                });
+            }
             IMAGE_TRANSLATE if prefs::module("Translate") => self.command(Command::Region)?,
             TRANSLATE if prefs::module("Translate") => self.command(Command::TranslateText)?,
             CLIPBOARD => self.command(Command::Clipboard)?,
@@ -1032,7 +1072,7 @@ impl App {
                 }
                 return Ok(Some(LRESULT(1)));
             }
-            WM_HOTKEY => self.hotkey(wp.0 as i32)?,
+            WM_HOTKEY if self.keys.registered(wp.0 as i32, lp) => self.hotkey(wp.0 as i32)?,
             SHOW_MESSAGE => self.show(),
             TRAY_MESSAGE => match lp.0 as u32 {
                 WM_LBUTTONUP => self.show(),

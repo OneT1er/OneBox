@@ -125,6 +125,7 @@ impl Drop for Surface {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
+    Paragraph,
     Label,
     Heading,
     Number,
@@ -164,6 +165,7 @@ impl Canvas {
             let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = HashMap::new();
             for (font, em, bold) in [
+                (Font::Paragraph, 13., false),
                 (Font::Label, 12., false),
                 (Font::Heading, 12., true),
                 (Font::Number, 17., true),
@@ -196,8 +198,13 @@ impl Canvas {
                         w!("zh-CN"),
                     )?;
                     fmt.SetTextAlignment(style)?;
-                    fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                    fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    if font == Font::Paragraph {
+                        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                    } else {
+                        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    }
                     if font != Font::Icon {
                         let ellipsis = writer.CreateEllipsisTrimmingSign(&fmt)?;
                         fmt.SetTrimming(
@@ -236,6 +243,34 @@ impl Canvas {
                     crate::launcher::load_icon(&self.target, path).ok(),
                 );
             }
+        }
+    }
+    pub fn bitmap(&self, bytes: &[u8], max: u32) -> Result<ID2D1Bitmap> {
+        let pixels = crate::images::thumbnail(bytes, max)?;
+        unsafe { self.target.CreateBitmapFromWicBitmap(&pixels, None) }
+    }
+    pub fn picture(&self, image: &ID2D1Bitmap, area: Rect, zoom: f32, offset: (f32, f32)) {
+        unsafe {
+            let size = image.GetPixelSize();
+            let (w, h) = (area.right - area.left, area.bottom - area.top);
+            let ratio = (w / size.width as f32).min(h / size.height as f32) * zoom;
+            let (sw, sh) = (size.width as f32 * ratio, size.height as f32 * ratio);
+            let bounds = rect(
+                area.left + (w - sw) * 0.5 + offset.0,
+                area.top + (h - sh) * 0.5 + offset.1,
+                sw,
+                sh,
+            );
+            self.target
+                .PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
+            self.target.DrawBitmap(
+                image,
+                Some(&bounds),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+            self.target.PopAxisAlignedClip();
         }
     }
     pub fn icon(&self, path: &str, bounds: Rect) -> bool {

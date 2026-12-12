@@ -26,7 +26,7 @@ finally {
     $p.Dispose()
 }
 Add-Type -AssemblyName System.Drawing
-foreach ($name in 'expanded','collapsed','sections','chart') {
+foreach ($name in 'expanded','collapsed','sections','chart','image-translation','toast') {
     $bitmap = [Drawing.Bitmap]::FromFile((Join-Path $dir "$name.bmp"))
     try {
         if ($bitmap.Width -lt 150 -or $bitmap.Height -lt 22) { throw 'Invalid dimensions' }
