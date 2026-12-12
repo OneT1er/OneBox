@@ -44,7 +44,7 @@ fn service(access: u32) -> Result<Sc> {
         )?))
     }
 }
-fn owned(sc: &Sc) -> Result<bool> {
+fn registration(sc: &Sc) -> Result<(bool, SERVICE_START_TYPE)> {
     let mut buf = [0usize; 1024];
     let config = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
     let mut need = 0;
@@ -55,8 +55,14 @@ fn owned(sc: &Sc) -> Result<bool> {
             .to_string()
             .map_err(|_| Error::from(E_FAIL))?;
         let expected = std::env::current_exe()?.with_file_name("OneBox.Service.exe");
-        Ok(matches_path(&path, &expected.to_string_lossy()))
+        Ok((
+            matches_path(&path, &expected.to_string_lossy()),
+            (*config).dwStartType,
+        ))
     }
+}
+fn owned(sc: &Sc) -> Result<bool> {
+    Ok(registration(sc)?.0)
 }
 fn matches_path(value: &str, expected: &str) -> bool {
     let value = value.trim();
@@ -91,8 +97,11 @@ fn change_service(start: bool) -> Result<()> {
     }
     unsafe {
         if start {
-            if current != SERVICE_START_PENDING {
-                StartServiceW(sc.0, None)?;
+            if current != SERVICE_START_PENDING
+                && let Err(e) = StartServiceW(sc.0, None)
+                && e.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult()
+            {
+                return Err(e);
             }
         } else if current != SERVICE_STOP_PENDING {
             ControlService(sc.0, SERVICE_CONTROL_STOP, &mut SERVICE_STATUS::default())?;
@@ -158,14 +167,7 @@ fn pending() -> bool {
 }
 fn recover() -> Result<()> {
     if pending() {
-        let sc = service(0)?;
-        if !owned(&sc)? {
-            return Err(Error::new(E_FAIL, "服务路径已改变，请检查 OneBoxSvc"));
-        }
-        if state(&sc)? != SERVICE_RUNNING {
-            transition(true)?;
-        }
-        prefs::set(PENDING, 0)?;
+        ensure_registered_service(true)?;
         prefs::set(LAST_ERROR, "")?;
     }
     Ok(())
@@ -206,13 +208,62 @@ pub fn startup() {
         })
         .run();
 }
-pub fn repair() {
-    if pending()
-        && installed().is_some()
-        && let Err(e) = recover()
-    {
-        let _ = prefs::set(LAST_ERROR, e.to_string());
+fn should_start(ours: bool, mode: SERVICE_START_TYPE, state: SERVICE_STATUS_CURRENT_STATE) -> bool {
+    ours && mode != SERVICE_DISABLED && matches!(state, SERVICE_STOPPED | SERVICE_STOP_PENDING)
+}
+
+// Only an explicit launch or update recovery may start a stopped service.
+// Sensor retries never request elevation. A portable copy must leave SCM alone.
+pub fn ensure_service() -> Result<bool> {
+    if installed().is_none() {
+        return Ok(false);
     }
+    let repair = pending();
+    if !repair && !prefs::installed() {
+        return Ok(false);
+    }
+    let result = ensure_registered_service(repair);
+    if let Err(e) = &result {
+        let _ = prefs::set(LAST_ERROR, e.to_string());
+    } else if matches!(result, Ok(true)) {
+        let _ = prefs::set(LAST_ERROR, "");
+    }
+    result
+}
+
+fn ensure_registered_service(repair: bool) -> Result<bool> {
+    let sc = service(0)?;
+    let (ours, mode) = registration(&sc)?;
+    if repair && !ours {
+        return Err(Error::new(E_FAIL, "服务路径已改变，请检查 OneBoxSvc"));
+    }
+    let mut current = state(&sc)?;
+    if should_start(ours, mode, current) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while current == SERVICE_STOP_PENDING {
+            if Instant::now() >= deadline {
+                return Err(Error::new(E_FAIL, "等待 OneBoxSvc 停止超时"));
+            }
+            thread::sleep(Duration::from_millis(200));
+            current = state(&sc)?;
+        }
+        if current == SERVICE_STOPPED {
+            transition(true)?;
+        }
+    } else if !repair {
+        return Ok(false);
+    }
+    if repair {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while state(&sc)? == SERVICE_START_PENDING && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(200));
+        }
+        if state(&sc)? != SERVICE_RUNNING {
+            return Err(Error::new(E_FAIL, "OneBoxSvc 未恢复运行"));
+        }
+        prefs::set(PENDING, 0)?;
+    }
+    Ok(true)
 }
 
 struct Candidate {
@@ -358,6 +409,19 @@ impl Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_launch_only_starts_an_owned_stopped_service() {
+        for mode in [SERVICE_AUTO_START, SERVICE_DEMAND_START] {
+            assert!(should_start(true, mode, SERVICE_STOPPED));
+            assert!(should_start(true, mode, SERVICE_STOP_PENDING));
+            assert!(!should_start(false, mode, SERVICE_STOPPED));
+            for state in [SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_PAUSED] {
+                assert!(!should_start(true, mode, state));
+            }
+        }
+        assert!(!should_start(true, SERVICE_DISABLED, SERVICE_STOPPED));
+    }
 
     #[test]
     #[ignore = "Reads the public GitHub Latest feed"]

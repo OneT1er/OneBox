@@ -18,10 +18,10 @@
   · <a href="https://github.com/OneT1er/OneBox/releases/latest/download/OneBox-win-Portable.zip">下载便携版</a>
   · <a href="#安装与使用">安装说明</a>
   · <a href="#开发与构建">本地构建</a>
-  · <a href="CHANGELOG.md#v202-2026-12-12">v2.0.2 更新日志</a>
+  · <a href="CHANGELOG.md#v203-2026-12-12">v2.0.3 更新日志</a>
 </p>
 
-**v2.0.2** 恢复了 1.x 的托盘右键菜单。右键点击托盘图标，即可查看内存占用和当前电源计划、切换窗口置顶与位置锁定，或从子菜单恢复隐藏的音频设备。
+**v2.0.3** 修复了直接启动 OneBox 时已安装的 OneBoxSvc 未运行的问题。即使悬浮窗已打开，再次双击启动也会检查服务。托盘右键菜单沿用 1.x 的样式和操作。
 
 2.0 系列用 Rust 重写了悬浮窗、托盘、设置、OneMic、Windows 服务和硬件采集进程。界面延续紫影主题和原有的九个设置分页，沿用 1.x 的用户配置和历史记录。自 2.0.1 起，更新检查使用 GitHub 正式版直链，避免匿名 API 限流导致更新失败。
 
@@ -46,6 +46,7 @@
 
 - 支持 Windows 10 / 11 x64。硬件采集通过 LibreHardwareMonitor 调用 .NET 10，便携版用户可自行安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/download/dotnet/10.0)。
 - 从 1.x 升级时保留已有的 OneBoxSvc。未安装服务时，OneBox 以当前用户权限读取可用传感器，部分温度和特权内存清理功能不可用。
+- 如果当前安装目录的 OneBoxSvc 已停止，启动安装版时会尝试恢复它。需要管理员权限时 Windows 会请求确认。已禁用的服务不会被重新启用，便携版也不会启动或安装服务。
 - 使用过独立 Rust 预览版的用户，请先从托盘退出旧版本。预览版与正式版共用配置和单实例锁，安装目录独立。
 - 第一次使用时，右键点击托盘图标打开「设置 → 板块」，选择希望显示的功能。关闭板块也会停用对应的后台功能和快捷键。「截图文件夹」仅控制入口。
 - 如需核对下载文件，请在 [Releases](https://github.com/OneT1er/OneBox/releases/latest) 下载 `SHA256SUMS.txt`，与 PowerShell 命令 `Get-FileHash .\OneBox-win-Setup.exe` 返回的 SHA-256 比对。

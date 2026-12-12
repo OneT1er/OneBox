@@ -72,7 +72,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     response.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
 }
 
-fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
+fn run(smoke: Option<PathBuf>, with_service: bool, normal_launch: bool) -> Result<i32> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
@@ -111,6 +111,9 @@ fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
         )?;
         let mut app = App::new(hwnd, smoke, with_service);
         app.init()?;
+        if normal_launch {
+            app.ensure_service();
+        }
         WINDOW.with(|cell| cell.replace(Some(app)));
         let mut msg = MSG::default();
         let result = loop {
@@ -184,10 +187,11 @@ fn main() {
             Some(m)
         };
         OleInitialize(None)?;
-        if args.is_empty() {
-            updates::repair();
-        }
-        let result = run(smoke, !diagnostic || args[0] == "--smoke-service");
+        let result = run(
+            smoke,
+            !diagnostic || args[0] == "--smoke-service",
+            args.is_empty(),
+        );
         OleUninitialize();
         if let Some(m) = mutex {
             let _ = CloseHandle(m);

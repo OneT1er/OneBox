@@ -35,6 +35,7 @@ mod tray_menu;
 pub(crate) use tray_menu::preview as preview_tray;
 
 enum Event {
+    ServiceReady(Result<bool>),
     Tray(Command),
     Dropped(Vec<String>),
     StudioOptions,
@@ -86,6 +87,7 @@ enum Drag {
 pub struct App {
     drop_target: Option<crate::launcher::Registration>,
     updates: crate::updates::Updates,
+    starting_service: bool,
     shooting: Arc<AtomicBool>,
     watch: Option<screenshot::Watch>,
     toast: Option<HWND>,
@@ -157,6 +159,7 @@ impl App {
         Self {
             drop_target: None,
             updates: Default::default(),
+            starting_service: false,
             shooting: Arc::default(),
             watch: None,
             toast: None,
@@ -558,11 +561,28 @@ impl App {
         self.refresh_readings();
         Ok(())
     }
+    pub fn ensure_service(&mut self) {
+        if self.starting_service || self.updates.applying || self.smoke.is_some() {
+            return;
+        }
+        self.starting_service = true;
+        let tx = self.sender.clone();
+        thread::spawn(move || {
+            use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+            let initialized = unsafe { OleInitialize(None) }.is_ok();
+            let result = crate::updates::ensure_service();
+            if initialized {
+                unsafe { OleUninitialize() };
+            }
+            let _ = tx.send(Event::ServiceReady(result));
+        });
+    }
     fn tick(&mut self) {
         if self
             .activate
             .is_some_and(|h| unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 })
         {
+            self.ensure_service();
             self.show();
             unsafe {
                 let _ = SetForegroundWindow(self.hwnd);
@@ -572,7 +592,7 @@ impl App {
         let mut redraw = self.panel.tick(now);
         redraw |= self.view.poll_tooltip();
         let mut progress = None;
-        if self.updates.poll(self.hwnd, |v| progress = Some(v)) {
+        if !self.starting_service && self.updates.poll(self.hwnd, |v| progress = Some(v)) {
             self.exit(0);
             return;
         }
@@ -605,6 +625,20 @@ impl App {
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::ServiceReady(result) => {
+                    self.starting_service = false;
+                    match result {
+                        Ok(true) => {
+                            // The previous pipe may be in a 30-second reconnect backoff.
+                            if self.view.temp {
+                                self.sensors = Some(service::monitor());
+                            }
+                            self.last_cache = now - Duration::from_secs(3);
+                        }
+                        Ok(false) => {}
+                        Err(e) => self.note(format!("OneBoxSvc 启动失败 · {}", e.message())),
+                    }
+                }
                 Event::Tray(command) => {
                     if let Err(e) = self.command(command) {
                         self.error(e);
@@ -1416,7 +1450,10 @@ impl App {
                 return Ok(Some(LRESULT(1)));
             }
             WM_HOTKEY if self.keys.registered(wp.0 as i32, lp) => self.hotkey(wp.0 as i32)?,
-            SHOW_MESSAGE => self.show(),
+            SHOW_MESSAGE => {
+                self.ensure_service();
+                self.show();
+            }
             TRAY_MESSAGE => match lp.0 as u32 {
                 WM_LBUTTONUP => self.show(),
                 WM_MBUTTONUP if self.view.mem => self.clean(false),
