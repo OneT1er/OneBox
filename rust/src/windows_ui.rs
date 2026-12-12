@@ -30,6 +30,19 @@ pub fn create(
     extra: WINDOW_EX_STYLE,
     handler: impl FnMut(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT> + 'static,
 ) -> Result<HWND> {
+    native(
+        title,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | extra,
+        WS_POPUP,
+        handler,
+    )
+}
+pub fn native(
+    title: &str,
+    ex: WINDOW_EX_STYLE,
+    style: WINDOW_STYLE,
+    handler: impl FnMut(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT> + 'static,
+) -> Result<HWND> {
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = WNDCLASSW {
@@ -43,10 +56,10 @@ pub fn create(
             return Err(Error::from_thread());
         }
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | extra,
+            ex,
             CLASS,
             &HSTRING::from(title),
-            WS_POPUP,
+            style,
             0,
             0,
             1,

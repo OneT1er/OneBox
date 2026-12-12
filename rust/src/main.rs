@@ -14,6 +14,7 @@ mod screenshot;
 mod service;
 mod storage;
 mod symbols;
+mod text_window;
 mod timestamp;
 mod toast;
 mod translate;

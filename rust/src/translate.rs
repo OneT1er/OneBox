@@ -1,6 +1,5 @@
 //! Baidu AI translation, with the same DPAPI envelope and payloads as the .NET client.
 use crate::{
-    clipboard,
     input::{self, Field},
     prefs, storage,
 };
@@ -27,7 +26,6 @@ pub enum Source {
 pub struct Output {
     pub text: String,
     pub image: Option<Vec<u8>>,
-    picture: bool,
 }
 pub type Outcome = std::result::Result<Output, String>;
 
@@ -81,16 +79,6 @@ pub fn settings(owner: HWND) -> Result<bool> {
     }
     Ok(true)
 }
-pub fn input_text(owner: HWND) -> Result<Option<Source>> {
-    let fields = [Field {
-        lines: 9,
-        ..Field::text("原文（提交至百度翻译）", "")
-    }];
-    let v = input::ask(owner, "OneBox · 文本翻译", &fields, "翻译")?;
-    Ok(v.and_then(|mut v| v.pop())
-        .filter(|s| !s.trim().is_empty())
-        .map(Source::Text))
-}
 pub fn show(owner: HWND, result: Outcome) -> Result<()> {
     let output = match result {
         Err(msg) => {
@@ -106,18 +94,7 @@ pub fn show(owner: HWND, result: Outcome) -> Result<()> {
         }
         Ok(output) => output,
     };
-    if output.picture {
-        return crate::translated_image::show(owner, output.text, output.image);
-    }
-    let text = output.text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let fields = [Field {
-        lines: 12,
-        ..Field::text("译文", &text)
-    }];
-    if let Some(v) = input::ask(owner, "OneBox · 百度翻译", &fields, "复制译文")? {
-        clipboard::write_text(owner, &v[0])?;
-    }
-    Ok(())
+    crate::translated_image::show(owner, output.text, output.image)
 }
 
 pub struct Client {
@@ -154,7 +131,13 @@ impl Client {
         }))
     }
     pub fn run(&self, source: Source) -> Outcome {
+        self.run_until(source, || false)
+    }
+    pub fn run_until(&self, source: Source, cancelled: impl Fn() -> bool) -> Outcome {
         self.translate(source, |path, payload| {
+            if cancelled() {
+                return Err("翻译已取消".into());
+            }
             post(path, &self.key, payload).map_err(|e| e.message())
         })
     }
@@ -194,7 +177,6 @@ impl Client {
                 Ok(Output {
                     text: result,
                     image: None,
-                    picture: false,
                 })
             }
             Source::Image(bytes) => {
@@ -271,11 +253,7 @@ fn extract(data: &Value, picture: bool) -> Outcome {
     if text.is_empty() && image.is_none() {
         return Err("服务未返回翻译结果".into());
     }
-    Ok(Output {
-        text,
-        image,
-        picture,
-    })
+    Ok(Output { text, image })
 }
 
 struct Http(*mut c_void);

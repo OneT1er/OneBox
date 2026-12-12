@@ -308,6 +308,22 @@ impl Canvas {
         }
         Ok(())
     }
+    pub fn blit(&self, dc: HDC) -> Result<()> {
+        unsafe {
+            self.target.EndDraw(None, None)?;
+            BitBlt(
+                dc,
+                0,
+                0,
+                self.surface.size.cx,
+                self.surface.size.cy,
+                Some(self.surface.dc),
+                0,
+                0,
+                SRCCOPY,
+            )
+        }
+    }
     pub fn present(&self, hwnd: HWND, point: POINT) -> Result<()> {
         let blend = BLENDFUNCTION {
             SourceConstantAlpha: 255,
@@ -372,6 +388,26 @@ impl Canvas {
         }
     }
     // Explicit smoke mode only. Capture this surface, never the desktop.
+    pub fn print_window(hwnd: HWND, path: &std::path::Path) -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r)?;
+            let canvas = Self::new(SIZE {
+                cx: r.right,
+                cy: r.bottom,
+            })?;
+            SendMessageW(
+                hwnd,
+                WM_PRINT,
+                Some(WPARAM(canvas.surface.dc.0 as usize)),
+                Some(LPARAM((PRF_CLIENT | PRF_CHILDREN) as isize)),
+            );
+            GdiFlush().ok()?;
+            canvas.save_bmp(path)?;
+        }
+        Ok(())
+    }
     pub fn finish_bmp(&self, path: &std::path::Path) -> Result<()> {
         unsafe {
             self.target.EndDraw(None, None)?;

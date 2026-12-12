@@ -1,9 +1,5 @@
-use crate::{
-    desktop::Popup,
-    images,
-    input::{self, Field},
-    storage,
-};
+use crate::{images, storage};
+mod panel;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -329,93 +325,12 @@ impl HistoryWorker {
     pub fn poll(&self) {
         let _ = self.sender.try_send(());
     }
-    pub fn show(&self, owner: HWND) -> Result<()> {
-        enum Pick {
-            Item(Entry),
-            Search,
-            DeleteMode,
-            Clear,
-        }
-        let mut filter = String::new();
-        let mut deleting = false;
-        loop {
-            let items = self.history.lock().unwrap().items.clone();
-            let mut menu = Popup::new()?;
-            menu.item(
-                if filter.is_empty() {
-                    "搜索剪贴板…"
-                } else {
-                    "修改搜索条件…"
-                },
-                false,
-                Pick::Search,
-            )?;
-            menu.item("删除所选条目", deleting, Pick::DeleteMode)?;
-            menu.separator()?;
-            for item in items {
-                let label = match &item {
-                    Entry::Text(s) if s.to_lowercase().contains(&filter) => s
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(64)
-                        .collect::<String>(),
-                    Entry::Image(p) if filter.is_empty() => format!(
-                        "图片 · {}",
-                        p.file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .chars()
-                            .take(14)
-                            .collect::<String>()
-                    ),
-                    _ => continue,
-                };
-                menu.item(&label, false, Pick::Item(item))?;
-            }
-            menu.separator()?;
-            menu.item("清空历史记录…", false, Pick::Clear)?;
-            match menu.pick(owner) {
-                None => return Ok(()),
-                Some(Pick::Search) => {
-                    if let Some(values) = input::ask(
-                        owner,
-                        "剪贴板历史",
-                        &[Field::text("关键词", &filter)],
-                        "搜索",
-                    )? {
-                        filter = values[0].to_lowercase();
-                    }
-                }
-                Some(Pick::DeleteMode) => deleting = !deleting,
-                Some(Pick::Clear) => {
-                    if unsafe {
-                        MessageBoxW(
-                            Some(owner),
-                            w!("确定清空全部剪贴板历史？"),
-                            w!("OneBox"),
-                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
-                        )
-                    } == IDYES
-                    {
-                        self.history.lock().unwrap().replace(Vec::new())?;
-                        return Ok(());
-                    }
-                }
-                Some(Pick::Item(item)) if deleting => {
-                    let mut store = self.history.lock().unwrap();
-                    let mut next = store.items.clone();
-                    next.retain(|e| e != &item);
-                    store.replace(next)?;
-                }
-                Some(Pick::Item(Entry::Text(text))) => return write_text(owner, &text),
-                Some(Pick::Item(Entry::Image(path))) => {
-                    return write_png(owner, &History::image(&path)?);
-                }
-            }
-        }
+    pub fn show(&self, owner: HWND, at_cursor: bool) -> Result<()> {
+        panel::open(owner, self.history.clone(), at_cursor)
     }
+}
+pub fn preview(owner: HWND, dir: &Path) -> Result<()> {
+    panel::preview(owner, dir)
 }
 
 #[cfg(test)]

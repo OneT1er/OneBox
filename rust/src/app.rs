@@ -46,7 +46,7 @@ enum Command {
     Translate,
     TranslateText,
     TranslateImage,
-    Clipboard,
+    Clipboard(bool),
     Show,
     Exit,
     Lock,
@@ -576,6 +576,8 @@ impl App {
         ) = old;
         crate::chart::preview(&dir.join("chart.bmp"), self.history.data.clone())?;
         crate::toast::preview(dir)?;
+        crate::text_window::preview(self.hwnd, dir)?;
+        clipboard::preview(self.hwnd, dir)?;
         crate::translated_image::preview(dir)
     }
     fn snapshot(&self, path: &std::path::Path) {
@@ -700,7 +702,7 @@ impl App {
                 )?;
                 menu.separator()?;
                 if self.clipboard.is_some() {
-                    menu.item("剪贴板历史", false, Command::Clipboard)?;
+                    menu.item("剪贴板历史", false, Command::Clipboard(false))?;
                 }
                 if prefs::module("Translate") {
                     menu.item("文本翻译…", false, Command::Translate)?;
@@ -750,9 +752,9 @@ impl App {
                 })?;
                 self.selecting = true;
             }
-            Command::Clipboard => {
+            Command::Clipboard(at_cursor) => {
                 if let Some(worker) = &self.clipboard {
-                    worker.show(self.hwnd)?
+                    worker.show(self.hwnd, at_cursor)?
                 } else {
                     self.note("剪贴板历史不可用")
                 }
@@ -760,14 +762,10 @@ impl App {
             Command::TranslateSettings => {
                 translate::settings(self.hwnd)?;
             }
-            Command::Translate => {
-                if let Some(source) = translate::input_text(self.hwnd)? {
-                    self.start_translation(source)?
-                }
-            }
+            Command::Translate => crate::text_window::open(self.hwnd, None)?,
             Command::TranslateText => match clipboard::read_text() {
                 Ok(text) if !text.trim().is_empty() => {
-                    self.start_translation(translate::Source::Text(text))?
+                    crate::text_window::open(self.hwnd, Some(text))?
                 }
                 _ => self.note("剪贴板中没有文本"),
             },
@@ -837,7 +835,7 @@ impl App {
             }
             IMAGE_TRANSLATE if prefs::module("Translate") => self.command(Command::Region)?,
             TRANSLATE if prefs::module("Translate") => self.command(Command::TranslateText)?,
-            CLIPBOARD => self.command(Command::Clipboard)?,
+            CLIPBOARD => self.command(Command::Clipboard(true))?,
             AUDIO_CYCLE if !self.view.devices.is_empty() => {
                 let list = &self.view.devices;
                 let i = list
@@ -897,7 +895,7 @@ impl App {
                 }
             }
             Action::Translate => self.command(Command::Translate)?,
-            Action::Clipboard => self.command(Command::Clipboard)?,
+            Action::Clipboard => self.command(Command::Clipboard(false))?,
             Action::Slot(i) => {
                 if let Some(launcher) = &mut self.view.launcher {
                     if let Some(path) = launcher.paths.get(i) {
