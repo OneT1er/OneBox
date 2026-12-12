@@ -8,11 +8,13 @@ use crate::{
 };
 use std::{collections::VecDeque, time::Instant};
 
-const BG: u32 = 0x191821;
-const CARD: u32 = 0x252431;
-const RAISED: u32 = 0x343346;
-const TEXT: u32 = 0xf1f0fa;
-const SOFT: u32 = 0xb1aec9;
+const BG: u32 = 0x17151f;
+const CARD: u32 = 0x211e2c;
+const RAISED: u32 = 0x2b2839;
+const HOVER: u32 = 0x322e44;
+const BORDER: u32 = 0x2e2a3e;
+const TEXT: u32 = 0xf2f1fa;
+const SOFT: u32 = 0xa9a6c4;
 const ACCENT: u32 = 0xaaa9ff;
 const PRIMARY: u32 = 0x8e8cd8;
 const MINT: u32 = 0x70d9c4;
@@ -32,7 +34,10 @@ pub enum Action {
     Monitor,
     Clipboard,
     Translate,
-    ImageTranslate,
+    Gallery,
+    Trend,
+    Plan(usize),
+    Device(usize),
     Slot(usize),
 }
 
@@ -44,8 +49,8 @@ pub fn hit(hits: &[Hit], x: f32, y: f32) -> Option<Action> {
         .map(|h| h.1)
 }
 
-const TRACK: f32 = 44.;
-const LENGTH: f32 = 172.;
+const TRACK: f32 = 57.;
+const LENGTH: f32 = 164.;
 pub fn volume_at(x: f32) -> u32 {
     (((x - TRACK) / LENGTH).clamp(0., 1.) * 100.).round() as u32
 }
@@ -56,7 +61,10 @@ pub struct View {
     pub power: bool,
     pub audio: bool,
     pub mem: bool,
-    pub tools: Vec<(Action, &'static str)>,
+    pub power_closed: bool,
+    pub audio_closed: bool,
+    pub metrics_closed: bool,
+    pub tools: Vec<(Action, &'static str, &'static str)>,
     pub launcher: Option<crate::launcher::Launcher>,
     pub plans: Vec<Plan>,
     pub devices: Vec<Device>,
@@ -74,14 +82,22 @@ impl View {
     pub fn load() -> Self {
         let mut tools = Vec::new();
         if prefs::module("Translate") {
-            tools.push((Action::Translate, "文本翻译"));
-            tools.push((Action::ImageTranslate, "图片翻译"));
+            tools.push((Action::Translate, "翻译", "Translate"));
+        }
+        if prefs::module("Temp") && prefs::enabled("Perf.ShowChart", true) {
+            tools.push((Action::Trend, "趋势", "Performance"));
         }
         if prefs::module("Clipboard") {
-            tools.push((Action::Clipboard, "剪贴板"));
+            tools.push((Action::Clipboard, "剪贴板", "Clipboard"));
+        }
+        if prefs::module("Gallery") {
+            tools.push((Action::Gallery, "截图", "Gallery"));
         }
         Self {
             tools,
+            power_closed: prefs::enabled("UI.PowerCollapsed", false),
+            audio_closed: prefs::enabled("UI.AudioCollapsed", false),
+            metrics_closed: prefs::enabled("UI.MetricsCollapsed", false),
             temp: prefs::module("Temp"),
             power: prefs::module("Power"),
             audio: prefs::module("Audio"),
@@ -92,17 +108,46 @@ impl View {
         }
     }
 
+    fn power_height(&self) -> f32 {
+        if self.power_closed {
+            40.
+        } else if self.plans.is_empty() {
+            65.
+        } else {
+            50. + self.plans.len().div_ceil(3) as f32 * 32.
+        }
+    }
+    fn audio_height(&self) -> f32 {
+        if self.audio_closed {
+            40.
+        } else {
+            82. + self.devices.len().max(1) as f32 * 34.
+        }
+    }
     pub fn height(&self, panel: &Panel) -> f32 {
         if !panel.expanded() {
-            return HEADER;
+            return HEADER + 2.;
         }
         HEADER
-            + if self.temp { 82. } else { 0. }
-            + if self.power { 52. } else { 0. }
-            + if self.audio { 84. } else { 0. }
-            + if self.mem { 88. } else { 0. }
-            + if self.tools.is_empty() { 0. } else { 42. }
-            + if self.launcher.is_some() { 48. } else { 0. }
+            + 2.
+            + if self.temp {
+                if self.metrics_closed { 48. } else { 82. }
+            } else {
+                0.
+            }
+            + if self.power {
+                self.power_height() + 8.
+            } else {
+                0.
+            }
+            + if self.audio {
+                self.audio_height() + 8.
+            } else {
+                0.
+            }
+            + if self.mem { 98. } else { 0. }
+            + if self.tools.is_empty() { 0. } else { 64. }
+            + if self.launcher.is_some() { 52. } else { 0. }
             + if self.status.is_some() { 28. } else { 0. }
     }
 
@@ -133,21 +178,19 @@ impl View {
             if self.hover == Some(action) {
                 c.fill(bounds, 7., RAISED);
             }
-            c.text(label, bounds, Icon, Center, tint);
+            c.symbol(
+                label,
+                rect(bounds.left + 8., bounds.top + 8., 16., 16.),
+                tint,
+            );
         };
         let h = self.height(panel);
-        c.fill(rect(0., 0., WIDTH, h), 13., 0x45435a);
-        c.fill(rect(1., 1., WIDTH - 2., h - 2.), 12., BG);
+        c.fill(rect(0., 0., WIDTH, h), 12., BORDER);
+        c.fill(rect(1., 1., WIDTH - 2., h - 2.), 11., BG);
         c.fill(rect(12., 11., 18., 18.), 5., PRIMARY);
         c.fill(rect(16., 15., 10., 10.), 3., BG);
         c.fill(rect(21., 20., 5., 5.), 1.5, 0xd3d1ff);
-        c.text(
-            "OneBox",
-            rect(37., 0., 66., HEADER),
-            if panel.expanded() { Brand } else { Heading },
-            Left,
-            TEXT,
-        );
+        c.text("OneBox", rect(39., 1., 62., HEADER), Brand, Left, TEXT);
         let (cpu, gpu) = self.readings();
         let temp = |v: Option<f32>| v.map_or_else(|| "--".into(), |v| format!("{v:.0}°"));
         if !panel.expanded() {
@@ -167,21 +210,50 @@ impl View {
                 Right,
                 SOFT,
             );
-            button(rect(244., 5., 30., 30.), Action::Fold, "\u{e70d}", ACCENT);
+            button(rect(243., 5., 32., 32.), Action::Fold, "ChevronDown", SOFT);
             return hits;
         }
-        button(rect(150., 5., 30., 30.), Action::Settings, "\u{e713}", SOFT);
         button(
-            rect(181., 5., 30., 30.),
+            rect(179., 5., 32., 32.),
             Action::Lock,
-            if panel.locked { "\u{e72e}" } else { "\u{e785}" },
-            if panel.locked { ACCENT } else { SOFT },
+            if panel.locked { "Lock" } else { "Unlock" },
+            if panel.locked { PRIMARY } else { SOFT },
         );
-        button(rect(212., 5., 30., 30.), Action::Fold, "\u{e70e}", SOFT);
-        button(rect(243., 5., 30., 30.), Action::Hide, "\u{e711}", SOFT);
-        let mut y = HEADER;
-        if self.temp {
-            let card = rect(8., y, 264., 74.);
+        button(rect(211., 5., 32., 32.), Action::Fold, "ChevronUp", SOFT);
+        button(rect(243., 5., 32., 32.), Action::Hide, "Close", SOFT);
+        let mut y = HEADER + 1.;
+        let header =
+            |y: f32, height: f32, action: Action, icon: &str, label: &str, closed: bool| {
+                c.fill(rect(9., y, 262., height), 10., CARD);
+                let r = rect(12., y + 3., 256., 34.);
+                if self.hover == Some(action) {
+                    c.fill(r, 8., HOVER)
+                }
+                c.symbol(icon, rect(19., y + 13., 14., 14.), PRIMARY);
+                c.text(label, rect(39., y, 170., 40.), Heading, Left, TEXT);
+                c.symbol(
+                    if closed {
+                        "ChevronRight"
+                    } else {
+                        "ChevronDown"
+                    },
+                    rect(247., y + 13., 14., 14.),
+                    0x6f6b8c,
+                );
+                Hit(r, action)
+            };
+        if self.temp && self.metrics_closed {
+            hits.push(header(
+                y,
+                40.,
+                Action::Monitor,
+                "Temperature",
+                "硬件监控",
+                true,
+            ));
+            y += 48.;
+        } else if self.temp {
+            let card = rect(9., y, 262., 74.);
             c.fill(
                 card,
                 10.,
@@ -239,210 +311,274 @@ impl View {
             y += 82.;
         }
         if self.power {
-            let area = rect(8., y, 264., 44.);
-            c.fill(
-                area,
-                10.,
-                if self.hover == Some(Action::Power) {
-                    RAISED
+            let h = self.power_height();
+            hits.push(header(
+                y,
+                h,
+                Action::Power,
+                "Power",
+                "电源计划",
+                self.power_closed,
+            ));
+            if !self.power_closed {
+                if self.plans.is_empty() {
+                    c.text(
+                        "未找到电源计划",
+                        rect(19., y + 36., 242., 20.),
+                        Small,
+                        Left,
+                        SOFT,
+                    );
                 } else {
-                    CARD
-                },
-            );
-            hits.push(Hit(area, Action::Power));
-            c.text("\u{e945}", rect(16., y, 24., 44.), Icon, Center, ACCENT);
-            c.text("电源计划", rect(46., y, 65., 44.), Heading, Left, TEXT);
-            let active = self
-                .plans
-                .iter()
-                .find(|p| p.active)
-                .map_or("暂无方案", |p| p.name.as_str());
-            c.text(active, rect(115., y, 120., 44.), Label, Right, SOFT);
-            c.text("\u{e70d}", rect(238., y, 26., 44.), Icon, Center, SOFT);
-            y += 52.;
+                    c.fill(rect(19., y + 38., 242., h - 48.), 8., BG);
+                    let stride = 240. / self.plans.len().min(3) as f32;
+                    for (i, p) in self.plans.iter().enumerate() {
+                        let r = rect(
+                            21. + (i % 3) as f32 * stride,
+                            y + 40. + (i / 3) as f32 * 32.,
+                            stride - 2.,
+                            30.,
+                        );
+                        let action = Action::Plan(i);
+                        if p.active || self.hover == Some(action) {
+                            c.fill(r, 6., if p.active { 0x3a3650 } else { HOVER });
+                        }
+                        let text = Rect {
+                            left: r.left + 4.,
+                            right: r.right - 4.,
+                            ..r
+                        };
+                        c.text(
+                            &p.name,
+                            text,
+                            if p.active { Heading } else { Label },
+                            Center,
+                            if p.active { TEXT } else { SOFT },
+                        );
+                        hits.push(Hit(r, action));
+                    }
+                }
+            }
+            y += h + 8.;
         }
         if self.audio {
-            c.fill(rect(8., y, 264., 76.), 10., CARD);
-            let output = rect(12., y + 4., 256., 34.);
-            hits.push(Hit(output, Action::Output));
-            if self.hover == Some(Action::Output) {
-                c.fill(output, 7., RAISED);
-            }
-            let device = self
-                .devices
-                .iter()
-                .find(|d| d.active)
-                .map_or("选择输出设备", |d| d.name.as_str());
-            c.text(
-                "\u{e7f5}",
-                rect(16., y + 4., 24., 34.),
-                Icon,
-                Center,
-                ACCENT,
-            );
-            c.text(device, rect(46., y + 4., 188., 34.), Heading, Left, TEXT);
-            c.text("\u{e70d}", rect(238., y + 4., 26., 34.), Icon, Center, SOFT);
-            let (level, muted) = self.volume.unwrap_or_default();
-            let mute = rect(12., y + 38., 30., 30.);
-            if self.hover == Some(Action::Mute) {
-                c.fill(mute, 7., RAISED);
-            }
-            c.text(
-                if muted { "\u{e74f}" } else { "\u{e767}" },
-                mute,
-                Icon,
-                Center,
-                if muted { WARN } else { ACCENT },
-            );
-            c.fill(rect(TRACK, y + 51., LENGTH, 4.), 2., 0x49465e);
-            let x = TRACK + level as f32 * LENGTH / 100.;
-            c.fill(rect(TRACK, y + 51., x - TRACK, 4.), 2., PRIMARY);
-            let radius = if self.hover == Some(Action::Volume) {
-                7.
-            } else {
-                5.5
-            };
-            c.fill(
-                rect(x - radius, y + 53. - radius, radius * 2., radius * 2.),
-                radius,
-                if muted { SOFT } else { 0xd6d5ff },
-            );
-            c.text(
-                &self.volume.map_or("--".into(), |_| format!("{level}%")),
-                rect(224., y + 38., 36., 30.),
-                Label,
-                Right,
-                SOFT,
-            );
-            if self.volume.is_some() {
-                hits.push(Hit(mute, Action::Mute));
-                hits.push(Hit(rect(42., y + 38., 180., 30.), Action::Volume));
-            }
-            y += 84.;
-        }
-        if self.mem {
-            c.fill(rect(8., y, 264., 80.), 10., CARD);
-            c.text(
-                "\u{e964}",
-                rect(16., y + 6., 24., 26.),
-                Icon,
-                Center,
-                ACCENT,
-            );
-            c.text("内存", rect(46., y + 6., 42., 26.), Heading, Left, TEXT);
-            if let Some(m) = self.memory {
-                let gib = 1073741824.;
-                let used = m.total.saturating_sub(m.available);
-                let used_w = 240. * (used as f32 / m.total.max(1) as f32);
-                let cache_w = 240.
-                    * (self.cache.unwrap_or_default().min(m.available) as f32
-                        / m.total.max(1) as f32);
-                c.text(
-                    &format!("{}%", m.percent),
-                    rect(86., y + 6., 60., 26.),
-                    Heading,
-                    Left,
-                    ACCENT,
-                );
-                c.fill(rect(20., y + 39., 240., 5.), 2.5, 0x46455b);
-                c.fill(rect(20., y + 39., used_w + cache_w, 5.), 2.5, 0x5e5c96);
-                c.fill(
-                    rect(20., y + 39., used_w, 5.),
-                    2.5,
-                    if m.percent >= 90 { WARN } else { PRIMARY },
-                );
-                c.text(
-                    &format!("{:.1} / {:.0} GB", used as f64 / gib, m.total as f64 / gib),
-                    rect(20., y + 48., 120., 24.),
-                    Small,
-                    Left,
-                    SOFT,
-                );
-                if let Some(bytes) = self.cache {
+            let h = self.audio_height();
+            hits.push(header(
+                y,
+                h,
+                Action::Output,
+                "Audio",
+                "音频输出",
+                self.audio_closed,
+            ));
+            if !self.audio_closed {
+                if self.devices.is_empty() {
                     c.text(
-                        &format!("缓存 {:.1} GB", bytes as f64 / gib),
-                        rect(142., y + 48., 118., 24.),
+                        "未找到音频输出",
+                        rect(19., y + 36., 242., 32.),
                         Small,
-                        Right,
+                        Left,
                         SOFT,
                     );
                 }
+                for (i, device) in self.devices.iter().enumerate() {
+                    let top = y + 37. + i as f32 * 34.;
+                    let row = rect(19., top, 242., 32.);
+                    let action = Action::Device(i);
+                    if self.hover == Some(action) {
+                        c.fill(row, 6., HOVER);
+                    } else if device.active {
+                        c.fill(row, 6., RAISED);
+                    }
+                    c.fill(
+                        rect(27., top + 13., 6., 6.),
+                        3.,
+                        if device.active { PRIMARY } else { 0x4a4660 },
+                    );
+                    let mut end = 253.;
+                    if device.active {
+                        c.line((240., top + 16.), (244., top + 20.), 2., PRIMARY);
+                        c.line((244., top + 20.), (252., top + 12.), 2., PRIMARY);
+                        end -= 22.;
+                    }
+                    if let Some(key) = device.hotkey.filter(|n| *n != 0) {
+                        let label = crate::desktop::shortcut_name(key);
+                        let width = (label.chars().count() as f32 * 6.5).min(115.);
+                        c.text(
+                            &label,
+                            rect(end - width, top, width, 32.),
+                            Small,
+                            Right,
+                            0x8e8bae,
+                        );
+                        end -= width + 8.;
+                    }
+                    c.text(
+                        &device.name,
+                        rect(41., top, end - 41., 32.),
+                        Label,
+                        Left,
+                        if device.active { TEXT } else { SOFT },
+                    );
+                    hits.push(Hit(row, action));
+                }
+                let (level, muted) = self.volume.unwrap_or_default();
+                let top = y + h - 42.;
+                let mute = rect(19., top, 32., 32.);
+                if self.hover == Some(Action::Mute) {
+                    c.fill(mute, 6., HOVER)
+                }
+                c.symbol(
+                    if muted { "Mute" } else { "Audio" },
+                    rect(27., top + 8., 16., 16.),
+                    SOFT,
+                );
+                let bar = rect(TRACK, top + 2., LENGTH, 28.);
+                c.fill(bar, 8., BG);
+                let w = (level.min(100) as f32 / 100.) * (LENGTH - 4.);
+                if w > 0. {
+                    let r = (w * 0.5).min(7.);
+                    c.fill(rect(TRACK + 1., top + 3., w, 26.), r, 0x36325a);
+                    c.fill(rect(TRACK + 1. + w - r, top + 3., r, 26.), 0., 0x36325a);
+                }
+                c.fill(
+                    rect(TRACK + 1. + w, top + 3., 2., 26.),
+                    0.,
+                    if self.hover == Some(Action::Volume) {
+                        0xc9c7f7
+                    } else {
+                        PRIMARY
+                    },
+                );
+                c.text(
+                    &self.volume.map_or("--".to_owned(), |_| level.to_string()),
+                    rect(229., top, 32., 32.),
+                    Brand,
+                    Right,
+                    TEXT,
+                );
+                if self.volume.is_some() {
+                    hits.push(Hit(mute, Action::Mute));
+                    hits.push(Hit(bar, Action::Volume));
+                }
             }
-            let clean = rect(198., y + 7., 62., 24.);
+            y += h + 8.;
+        }
+        if self.mem {
+            c.fill(rect(9., y, 262., 90.), 10., CARD);
+            c.symbol("MemoryClean", rect(19., y + 12., 14., 14.), PRIMARY);
+            c.text("内存", rect(39., y + 9., 85., 20.), Heading, Left, TEXT);
+            if let Some(m) = self.memory {
+                let gib = 1073741824.;
+                let used = m.total.saturating_sub(m.available);
+                let used_w = 242. * used as f32 / m.total.max(1) as f32;
+                let cache_w = 242. * self.cache.unwrap_or_default().min(m.available) as f32
+                    / m.total.max(1) as f32;
+                c.text(
+                    &format!("{}%", m.percent),
+                    rect(194., y + 9., 67., 20.),
+                    Label,
+                    Right,
+                    TEXT,
+                );
+                c.fill(rect(19., y + 36., 242., 6.), 3., 0x3a3650);
+                c.fill(rect(19., y + 36., used_w, 6.), 3., PRIMARY);
+                c.fill(
+                    rect(19. + (used_w - 3.).max(0.), y + 36., used_w.min(3.), 6.),
+                    0.,
+                    PRIMARY,
+                );
+                c.fill(rect(19. + used_w, y + 36., cache_w, 6.), 0., 0x5a5680);
+                let mut detail =
+                    format!("{:.1} / {:.0} GB", used as f64 / gib, m.total as f64 / gib);
+                if let Some(bytes) = self.cache {
+                    detail.push_str(&format!(" · 缓存 {:.1} GB", bytes as f64 / gib));
+                }
+                c.text(&detail, rect(19., y + 50., 164., 30.), Small, Left, SOFT);
+            }
+            let clean = rect(187., y + 50., 74., 30.);
             c.fill(
                 clean,
-                7.,
+                6.,
                 if self.hover == Some(Action::Clean) {
-                    0x514f79
+                    0xb0adf0
                 } else {
-                    0x393853
+                    PRIMARY
                 },
             );
-            c.text("清理", clean, Heading, Center, 0xcecdfb);
+            c.text("立即清理", clean, Heading, Center, BG);
             hits.push(Hit(clean, Action::Clean));
-            y += 88.;
+            y += 98.;
         }
         if !self.tools.is_empty() {
-            let step = 270. / self.tools.len() as f32;
-            for (i, &(action, label)) in self.tools.iter().enumerate() {
-                let tile = rect(8. + i as f32 * step, y, step - 6., 34.);
+            let step = 268. / self.tools.len() as f32;
+            for (i, &(action, label, glyph)) in self.tools.iter().enumerate() {
+                let x = 9. + i as f32 * step;
+                let tile = rect(x, y, step - 6., 56.);
                 c.fill(
                     tile,
-                    9.,
+                    6.,
                     if self.hover == Some(action) {
-                        RAISED
+                        HOVER
                     } else {
                         CARD
                     },
                 );
-                c.text(label, tile, Heading, Center, 0xcecdfb);
+                c.symbol(glyph, rect(x + step / 2. - 12., 9. + y, 18., 18.), SOFT);
+                c.text(label, rect(x, y + 30., step - 6., 18.), Small, Center, SOFT);
                 hits.push(Hit(tile, action));
             }
-            y += 42.;
+            y += 64.;
         }
         if let Some(launcher) = &self.launcher {
-            c.fill(rect(8., y, 264., 40.), 10., CARD);
+            c.fill(rect(9., y, 262., 44.), 10., CARD);
             for i in 0..crate::launcher::SLOTS {
-                let x = 15. + i as f32 * 31.5;
-                let slot = rect(x, y + 6., 28., 28.);
+                let x = 17. + i as f32 * 31.25;
+                let slot = rect(x, y + 8., 27.25, 28.);
                 let action = Action::Slot(i);
-                if i < launcher.paths.len() {
-                    let path = &launcher.paths[i];
-                    if self.hover == Some(action) {
-                        c.fill(slot, 6., RAISED);
-                    }
-                    if !c.icon(path, rect(x + 4., y + 10., 20., 20.)) {
-                        c.text(
-                            if path.contains("://") {
-                                "\u{e774}"
-                            } else {
-                                "\u{e8a5}"
-                            },
-                            slot,
-                            Icon,
-                            Center,
-                            ACCENT,
-                        );
-                    }
-                    hits.push(Hit(slot, action));
-                } else if i == launcher.paths.len() {
+                if let Some(path) = launcher.paths.get(i) {
                     c.fill(
                         slot,
                         6.,
                         if self.hover == Some(action) {
-                            0x514f79
+                            HOVER
                         } else {
-                            0x393853
+                            RAISED
                         },
                     );
-                    c.text("\u{e710}", slot, Icon, Center, ACCENT);
+                    let image = rect(x + 4.625, y + 13., 18., 18.);
+                    if !c.icon(path, image) {
+                        c.symbol(
+                            if path.contains("://") {
+                                "Url"
+                            } else {
+                                "Launcher"
+                            },
+                            image,
+                            PRIMARY,
+                        );
+                    }
                     hits.push(Hit(slot, action));
                 } else {
-                    c.fill(slot, 6., 0x373647);
-                    c.fill(rect(x + 1., y + 7., 26., 26.), 5., CARD);
+                    let add = i == launcher.paths.len();
+                    c.fill(slot, 6., if add { 0x4a4660 } else { BORDER });
+                    c.fill(
+                        rect(x + 1., y + 9., 25.25, 26.),
+                        5.,
+                        if self.hover == Some(action) {
+                            HOVER
+                        } else {
+                            CARD
+                        },
+                    );
+                    if add {
+                        c.line((x + 8., y + 22.), (x + 19., y + 22.), 1.6, SOFT);
+                        c.line((x + 13.5, y + 16.5), (x + 13.5, y + 27.5), 1.6, SOFT);
+                        hits.push(Hit(slot, action));
+                    }
                 }
             }
-            y += 48.;
+            y += 52.;
         }
         if let Some((_, msg)) = &self.status {
             c.text(msg, rect(12., y, 256., 22.), Small, Center, SOFT);
@@ -457,7 +593,7 @@ mod tests {
     #[test]
     fn volume_range_and_half_open_hit_rects() {
         assert_eq!(
-            [volume_at(-100.), volume_at(130.), volume_at(900.)],
+            [volume_at(-100.), volume_at(139.), volume_at(900.)],
             [0, 50, 100]
         );
         let hits = [

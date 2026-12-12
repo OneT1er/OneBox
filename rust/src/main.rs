@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
+mod chart;
 mod clipboard;
 mod drawing;
+mod history;
 mod images;
 mod input;
 mod launcher;
@@ -10,6 +12,8 @@ mod panel;
 mod prefs;
 mod service;
 mod storage;
+mod symbols;
+mod timestamp;
 mod translate;
 mod wire;
 

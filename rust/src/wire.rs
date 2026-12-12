@@ -103,6 +103,8 @@ pub struct Snapshot {
 
 #[derive(Deserialize, Debug)]
 pub struct Metric {
+    #[serde(default)]
+    pub icon: Option<String>,
     pub name: String,
     pub value: Option<f32>,
     pub unit: String,

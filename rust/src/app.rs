@@ -64,6 +64,7 @@ enum Drag {
 }
 
 pub struct App {
+    history: crate::history::History,
     hwnd: HWND,
     panel: Panel,
     view: View,
@@ -124,6 +125,7 @@ impl App {
             });
         }
         Self {
+            history: crate::history::History::new(view.temp && smoke.is_none()),
             hwnd,
             panel,
             view,
@@ -451,6 +453,9 @@ impl App {
         }
         if let Some(sensors) = &self.sensors {
             while let Ok(snapshot) = sensors.try_recv() {
+                if let Some(values) = snapshot.as_ref().filter(|s| s.ready) {
+                    self.history.record(values);
+                }
                 self.view.update(snapshot);
                 redraw = true;
             }
@@ -499,6 +504,11 @@ impl App {
             let elapsed = self.start.elapsed().as_millis().saturating_sub(warmup);
             if self.smoke_step == 0 && elapsed >= 1600 {
                 self.snapshot(&dir.join("expanded.bmp"));
+                if let Err(e) = self.preview(&dir) {
+                    eprintln!("{e}");
+                    self.exit(3);
+                    return;
+                }
                 self.panel.toggle();
                 self.repaint();
                 self.smoke_step = 1;
@@ -513,6 +523,30 @@ impl App {
         }
     }
 
+    fn preview(&mut self, dir: &std::path::Path) -> Result<()> {
+        let old = (
+            self.view.power_closed,
+            self.view.audio_closed,
+            self.view.metrics_closed,
+        );
+        self.view.power_closed = false;
+        self.view.audio_closed = false;
+        self.view.metrics_closed = false;
+        let size = self.dimensions();
+        let mut canvas = Canvas::new(size)?;
+        if let Some(launcher) = &self.view.launcher {
+            canvas.sync_icons(&launcher.paths);
+        }
+        canvas.begin(size, self.scale)?;
+        self.view.draw(&canvas, &self.panel);
+        canvas.finish_bmp(&dir.join("sections.bmp"))?;
+        (
+            self.view.power_closed,
+            self.view.audio_closed,
+            self.view.metrics_closed,
+        ) = old;
+        crate::chart::preview(&dir.join("chart.bmp"), self.history.data.clone())
+    }
     fn snapshot(&self, path: &std::path::Path) {
         if self
             .canvas
@@ -549,7 +583,7 @@ impl App {
     fn menu(&mut self, source: Action) -> Result<()> {
         let mut menu = Popup::new()?;
         match source {
-            Action::Translate | Action::ImageTranslate => {
+            Action::Translate => {
                 menu.item("框选图片翻译…", false, Command::Region)?;
                 menu.item("输入文本翻译…", false, Command::Translate)?;
                 menu.item(
@@ -798,7 +832,30 @@ impl App {
     }
     fn click(&mut self, action: Action, x: f32) -> Result<()> {
         match action {
-            Action::ImageTranslate => self.command(Command::Region)?,
+            Action::Trend => crate::chart::show(self.hwnd, self.history.data.clone())?,
+            Action::Gallery => crate::capture::gallery()?,
+            Action::Power => {
+                self.view.power_closed = !self.view.power_closed;
+                prefs::set("UI.PowerCollapsed", self.view.power_closed as u8)?;
+            }
+            Action::Output => {
+                self.view.audio_closed = !self.view.audio_closed;
+                prefs::set("UI.AudioCollapsed", self.view.audio_closed as u8)?;
+            }
+            Action::Monitor => {
+                self.view.metrics_closed = !self.view.metrics_closed;
+                prefs::set("UI.MetricsCollapsed", self.view.metrics_closed as u8)?;
+            }
+            Action::Plan(i) => {
+                if let Some(p) = self.view.plans.get(i) {
+                    self.command(Command::Plan(p.id))?
+                }
+            }
+            Action::Device(i) => {
+                if let Some(d) = self.view.devices.get(i) {
+                    self.command(Command::Device(d.id.clone()))?
+                }
+            }
             Action::Translate => self.command(Command::Translate)?,
             Action::Clipboard => self.command(Command::Clipboard)?,
             Action::Slot(i) => {
@@ -938,7 +995,10 @@ impl App {
                 }
             }
             WM_RBUTTONUP => match view::hit(&self.hits, x, y) {
-                Some(Action::Translate | Action::ImageTranslate) => self.menu(Action::Translate)?,
+                Some(Action::Translate) => self.menu(Action::Translate)?,
+                Some(Action::Plan(_) | Action::Power) => self.menu(Action::Power)?,
+                Some(Action::Device(_) | Action::Output) => self.menu(Action::Output)?,
+                Some(Action::Monitor) => self.menu(Action::Monitor)?,
                 Some(Action::Slot(i)) => {
                     if let Some(launcher) = &mut self.view.launcher {
                         launcher.menu(self.hwnd, i)?;

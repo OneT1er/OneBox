@@ -17,6 +17,51 @@ pub const TRANSLATE: i32 = 0xbfff;
 pub const IMAGE_TRANSLATE: i32 = 0xbfd1;
 pub const CLIPBOARD: i32 = 0xbfd0;
 
+pub fn exe_name(hwnd: HWND) -> Option<(u32, String)> {
+    use windows::{Win32::System::Threading::*, core::PWSTR};
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut id));
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        result.ok()?;
+        let value = String::from_utf16_lossy(&path[..len as usize]);
+        let name = std::path::Path::new(&value).file_stem()?.to_str()?;
+        Some((id, name.to_owned()))
+    }
+}
+
+pub fn shortcut_name(key: u32) -> String {
+    let mut label = String::new();
+    for (bit, name) in [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")] {
+        if key >> 16 & bit != 0 {
+            label.push_str(name)
+        }
+    }
+    unsafe {
+        let scan = MapVirtualKeyW(key & 0xffff, MAPVK_VK_TO_VSC_EX);
+        let mut name = [0; 64];
+        let len = GetKeyNameTextW(
+            (((scan & 0xff) << 16) | if scan > 255 { 1 << 24 } else { 0 }) as i32,
+            &mut name,
+        );
+        if len > 0 {
+            label.push_str(&String::from_utf16_lossy(&name[..len as usize]))
+        } else {
+            label.push_str(&format!("VK{:02X}", key & 0xffff));
+        }
+    }
+    label
+}
+
 pub fn monitor(hwnd: HWND) -> MONITORINFO {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -37,21 +82,18 @@ pub fn bounds(hwnd: HWND) -> RECT {
 }
 
 fn icon() -> Result<HICON> {
-    let bytes = include_bytes!("../../src/app.ico");
-    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
-    let entry = bytes[6..]
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .take(count)
-        .min_by_key(|e| e[0].abs_diff(32))
-        .ok_or_else(|| Error::from(E_INVALIDARG))?;
-    let len = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
-    let start = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
-    let bits = bytes
-        .get(start..start + len)
-        .ok_or_else(|| Error::from(E_INVALIDARG))?;
-    unsafe { CreateIconFromResourceEx(bits, true, 0x30000, 32, 32, LR_DEFAULTCOLOR) }
+    unsafe {
+        let instance = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
+        let icon = LoadImageW(
+            Some(HINSTANCE(instance.0)),
+            PCWSTR(std::ptr::without_provenance(1)),
+            IMAGE_ICON,
+            32,
+            32,
+            LR_DEFAULTCOLOR,
+        )?;
+        Ok(HICON(icon.0))
+    }
 }
 
 pub struct Tray {

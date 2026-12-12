@@ -8,6 +8,20 @@ use windows::{
     core::{Error, Result},
 };
 
+pub fn root() -> Result<std::path::PathBuf> {
+    if let Some(path) = crate::prefs::get("Screenshot.RootDir").filter(|v| !v.trim().is_empty()) {
+        return Ok(path.into());
+    }
+    Ok(
+        crate::storage::known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures)?
+            .join("OneBoxScreenshots"),
+    )
+}
+pub fn gallery() -> Result<()> {
+    let path = root()?;
+    std::fs::create_dir_all(&path)?;
+    crate::desktop::open(&path.to_string_lossy())
+}
 pub fn grab(area: RECT) -> Result<Surface> {
     unsafe {
         let dc = GetDC(None);

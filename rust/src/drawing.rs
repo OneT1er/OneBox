@@ -140,6 +140,7 @@ pub enum Align {
 }
 
 pub struct Canvas {
+    symbols: crate::symbols::Symbols,
     icons: HashMap<String, Option<ID2D1Bitmap>>,
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
@@ -166,8 +167,8 @@ impl Canvas {
                 (Font::Label, 12., false),
                 (Font::Heading, 12., true),
                 (Font::Number, 17., true),
-                (Font::Small, 10.5, false),
-                (Font::Brand, 14., true),
+                (Font::Small, 11., false),
+                (Font::Brand, 13., true),
                 (Font::Icon, 14., false),
             ] {
                 for (align, style) in [
@@ -211,6 +212,7 @@ impl Canvas {
                 }
             }
             Ok(Self {
+                symbols: crate::symbols::Symbols::new(&factory)?,
                 target,
                 brush,
                 fonts,
@@ -218,6 +220,12 @@ impl Canvas {
                 surface: Surface::new(size)?,
             })
         }
+    }
+    pub fn symbol(&self, name: &str, bounds: Rect, tint: u32) {
+        unsafe {
+            self.brush.SetColor(&color(tint));
+        }
+        self.symbols.draw(&self.target, &self.brush, name, bounds);
     }
     pub fn sync_icons(&mut self, paths: &[String]) {
         self.icons.retain(|key, _| paths.contains(key));
@@ -329,6 +337,13 @@ impl Canvas {
         }
     }
     // Explicit smoke mode only. Capture this surface, never the desktop.
+    pub fn finish_bmp(&self, path: &std::path::Path) -> Result<()> {
+        unsafe {
+            self.target.EndDraw(None, None)?;
+        }
+        self.save_bmp(path)?;
+        Ok(())
+    }
     pub fn save_bmp(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
         let size = self.surface.size;

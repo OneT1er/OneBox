@@ -28,6 +28,12 @@ pub fn known_folder(id: &windows::core::GUID) -> Result<PathBuf> {
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    atomic_stream(path, |file| file.write_all(data))
+}
+pub fn atomic_stream(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     let parent = path.parent().ok_or_else(|| Error::from(E_INVALIDARG))?;
     fs::create_dir_all(parent)?;
     let id = unsafe { CoCreateGuid()? };
@@ -37,7 +43,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
         .create_new(true)
         .open(&temp)?;
     let result = (|| {
-        file.write_all(data)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         unsafe {

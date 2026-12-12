@@ -80,3 +80,194 @@ pub fn coordinates(lp: LPARAM) -> POINT {
         y: (lp.0 >> 16) as i16 as i32,
     }
 }
+
+use crate::{
+    desktop,
+    drawing::{Align, Canvas, Font, rect},
+};
+use windows::Win32::UI::{
+    Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*,
+};
+
+#[derive(Clone, Copy, Default)]
+pub struct Frame {
+    pub hwnd: HWND,
+    pub width: f32,
+    pub height: f32,
+    pub x: f32,
+    pub y: f32,
+}
+impl Frame {
+    pub fn over(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        self.x >= x && self.x < x + w && self.y >= y && self.y < y + h
+    }
+    pub fn header(&self, c: &Canvas, symbol: &str, title: &str) {
+        c.fill(rect(0., 0., self.width, self.height), 12., 0x2e2a3e);
+        c.fill(
+            rect(1., 1., self.width - 2., self.height - 2.),
+            11.,
+            0x17151f,
+        );
+        c.symbol(symbol, rect(14., 12., 16., 16.), 0x8e8cd8);
+        c.text(
+            title,
+            rect(38., 0., self.width - 95., 40.),
+            Font::Brand,
+            Align::Left,
+            0xf2f1fa,
+        );
+        if self.over(self.width - 36., 4., 32., 32.) {
+            c.fill(rect(self.width - 36., 4., 32., 32.), 6., 0x322e44);
+        }
+        c.symbol("Close", rect(self.width - 28., 12., 16., 16.), 0xa9a6c4);
+    }
+}
+pub trait Content {
+    fn draw(&mut self, c: &Canvas, frame: Frame);
+    fn click(&mut self, frame: Frame) -> Result<()>;
+    fn refresh(&mut self) {}
+}
+pub fn preview(
+    path: &std::path::Path,
+    width: i32,
+    height: i32,
+    mut content: impl Content,
+) -> Result<()> {
+    let size = SIZE {
+        cx: width,
+        cy: height,
+    };
+    let mut canvas = Canvas::new(size)?;
+    canvas.begin(size, 1.)?;
+    content.refresh();
+    content.draw(
+        &canvas,
+        Frame {
+            width: width as f32,
+            height: height as f32,
+            x: -1.,
+            y: -1.,
+            ..Default::default()
+        },
+    );
+    canvas.finish_bmp(path)
+}
+pub fn open(
+    owner: HWND,
+    title: &str,
+    width: f32,
+    height: f32,
+    mut content: impl Content + 'static,
+) -> Result<HWND> {
+    let area = desktop::monitor(owner).rcWork;
+    let dpi = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.;
+    let scale = dpi
+        .min((area.right - area.left) as f32 / width)
+        .min((area.bottom - area.top) as f32 / height)
+        .max(0.5);
+    let size = SIZE {
+        cx: (width * scale).round() as i32,
+        cy: (height * scale).round() as i32,
+    };
+    let origin = POINT {
+        x: (area.left + area.right - size.cx) / 2,
+        y: (area.top + area.bottom - size.cy) / 2,
+    };
+    let mut canvas = Canvas::new(size)?;
+    let mut frame = Frame {
+        width,
+        height,
+        x: -1.,
+        y: -1.,
+        ..Default::default()
+    };
+    let hwnd = create(
+        title,
+        WINDOW_EX_STYLE::default(),
+        move |hwnd, msg, wp, lp| {
+            frame.hwnd = hwnd;
+            let mut pos = desktop::bounds(hwnd);
+            unsafe {
+                match msg {
+                    WM_APP => {
+                        pos.left = origin.x;
+                        pos.top = origin.y;
+                        content.refresh();
+                    }
+                    WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => {
+                        close(hwnd);
+                        return Some(LRESULT(0));
+                    }
+                    WM_MOUSELEAVE => {
+                        frame.x = -1.;
+                        frame.y = -1.;
+                    }
+                    WM_MOUSEMOVE | WM_LBUTTONDOWN => {
+                        let p = coordinates(lp);
+                        if frame.x < 0. {
+                            let mut track = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                hwndTrack: hwnd,
+                                dwFlags: TME_LEAVE,
+                                ..Default::default()
+                            };
+                            let _ = TrackMouseEvent(&mut track);
+                        }
+                        frame.x = p.x as f32 / scale;
+                        frame.y = p.y as f32 / scale;
+                        if msg == WM_LBUTTONDOWN {
+                            if frame.over(width - 36., 4., 32., 32.) {
+                                close(hwnd);
+                                return Some(LRESULT(0));
+                            }
+                            if frame.y < 40. {
+                                let _ = ReleaseCapture();
+                                SendMessageW(
+                                    hwnd,
+                                    WM_NCLBUTTONDOWN,
+                                    Some(WPARAM(HTCAPTION as usize)),
+                                    Some(LPARAM(0)),
+                                );
+                                return Some(LRESULT(0));
+                            }
+                            if let Err(e) = content.click(frame) {
+                                MessageBoxW(
+                                    Some(hwnd),
+                                    &HSTRING::from(e.message()),
+                                    w!("OneBox"),
+                                    MB_ICONWARNING,
+                                );
+                            }
+                        }
+                    }
+                    WM_TIMER => content.refresh(),
+                    _ => return None,
+                }
+            }
+            let result = canvas.begin(size, scale).and_then(|_| {
+                content.draw(&canvas, frame);
+                canvas.present(
+                    hwnd,
+                    POINT {
+                        x: pos.left,
+                        y: pos.top,
+                    },
+                )
+            });
+            if result.is_err() {
+                close(hwnd);
+            }
+            Some(LRESULT(0))
+        },
+    )?;
+    unsafe {
+        SendMessageW(hwnd, WM_APP, None, None);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Err(Error::from(E_FAIL));
+        }
+        SetTimer(Some(hwnd), 1, 1000, None);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    Ok(hwnd)
+}
