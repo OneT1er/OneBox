@@ -59,7 +59,7 @@ fn url(value: &str) -> Option<String> {
     Some(normalized)
 }
 
-fn choose(owner: HWND, folder: bool) -> Result<Option<String>> {
+pub fn choose(owner: HWND, folder: bool) -> Result<Option<String>> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;

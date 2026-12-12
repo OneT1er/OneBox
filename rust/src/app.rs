@@ -32,6 +32,7 @@ use windows::{
 };
 
 enum Event {
+    Applied(Vec<String>),
     Screenshot(screenshot::Report),
     Region(Result<Option<Vec<u8>>>),
     Translated(translate::Outcome),
@@ -41,6 +42,11 @@ enum Event {
     Clean(std::io::Result<u64>),
 }
 enum Command {
+    Settings(usize),
+    Startup,
+    Hidden,
+    HideDevice(String, bool),
+    DeviceShortcut(String),
     Region,
     TranslateSettings,
     Translate,
@@ -411,6 +417,72 @@ impl App {
         });
     }
 
+    fn apply_settings(&mut self, keys: &[String]) -> Result<()> {
+        if keys.is_empty() || self.smoke.is_some() {
+            return Ok(());
+        }
+        let changed = |key: &str| keys.iter().any(|s| s == key);
+        let mut next = View::load();
+        if self.view.temp != next.temp {
+            self.history = crate::history::History::new(next.temp);
+        } else {
+            next.snapshot = self.view.snapshot.take();
+            next.history = std::mem::take(&mut self.view.history);
+            if changed("Monitor.Metrics") {
+                self.history.reload_metrics();
+            }
+        }
+        if self.view.temp != next.temp || changed("Temp.IntervalMs") || changed("Monitor.Metrics") {
+            self.sensors = next.temp.then(service::monitor);
+        }
+        if next.power {
+            next.plans = std::mem::take(&mut self.view.plans);
+        }
+        if next.mem {
+            next.cache = self.view.cache;
+        }
+        if !next.audio {
+            self.audio = None;
+        }
+        self.view = next;
+        self.user_scale = prefs::number("WindowScale.Factor");
+        self.panel.topmost = prefs::enabled("Topmost", false);
+        self.panel.locked = prefs::enabled("LockPosition", false);
+        self.panel.auto = prefs::enabled("AutoCollapse", true);
+        self.panel.delay = Duration::from_secs(
+            prefs::number::<u64>("AutoCollapseDelay")
+                .unwrap_or(8)
+                .min(86400),
+        );
+        self.panel.expand_manual = prefs::enabled("AutoExpandAfterManual", false);
+        if !self.inside {
+            self.panel.leave(Instant::now());
+        }
+        self.topmost()?;
+        if changed("App.FontFamily") {
+            self.canvas = None;
+        }
+        unsafe {
+            windows::Win32::UI::Shell::DragAcceptFiles(self.hwnd, self.view.launcher.is_some());
+        }
+        if changed("UI.ShowClipboard") {
+            self.clipboard = if prefs::module("Clipboard") {
+                Some(clipboard::HistoryWorker::start()?)
+            } else {
+                None
+            };
+        }
+        if keys.iter().any(|k| k.starts_with("Screenshot.")) {
+            self.watch = None;
+            let sender = self.sender.clone();
+            self.watch = screenshot::Watch::start(self.shooting.clone(), move |r| {
+                let _ = sender.send(Event::Screenshot(r));
+            })?;
+        }
+        self.refresh_slow();
+        self.refresh_readings();
+        Ok(())
+    }
     fn tick(&mut self) {
         if self
             .activate
@@ -425,6 +497,11 @@ impl App {
         let mut redraw = self.panel.tick(now);
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Applied(keys) => {
+                    if let Err(e) = self.apply_settings(&keys) {
+                        self.error(e)
+                    }
+                }
                 Event::Screenshot(result) => {
                     if let Some(old) = self.toast.take()
                         && unsafe { IsWindow(Some(old)).as_bool() }
@@ -577,6 +654,7 @@ impl App {
         crate::chart::preview(&dir.join("chart.bmp"), self.history.data.clone())?;
         crate::toast::preview(dir)?;
         crate::text_window::preview(self.hwnd, dir)?;
+        crate::settings::preview(dir)?;
         clipboard::preview(self.hwnd, dir)?;
         crate::translated_image::preview(dir)
     }
@@ -616,6 +694,29 @@ impl App {
     fn menu(&mut self, source: Action) -> Result<()> {
         let mut menu = Popup::new()?;
         match source {
+            Action::Device(i) => {
+                let Some(device) = self.view.devices.get(i) else {
+                    return Ok(());
+                };
+                menu.item(
+                    &device.name,
+                    device.active,
+                    Command::Device(device.id.clone()),
+                )?;
+                menu.separator()?;
+                menu.item(
+                    "设置快捷键…",
+                    false,
+                    Command::DeviceShortcut(device.name.clone()),
+                )?;
+                menu.item(
+                    "隐藏设备",
+                    false,
+                    Command::HideDevice(device.name.clone(), true),
+                )?;
+                menu.item("显示已隐藏设备", false, Command::Hidden)?;
+                menu.item("声音设置", false, Command::SoundOptions)?;
+            }
             Action::Translate => {
                 menu.item("框选图片翻译…", false, Command::Region)?;
                 menu.item("输入文本翻译…", false, Command::Translate)?;
@@ -683,6 +784,7 @@ impl App {
             }
             _ => {
                 menu.item("显示窗口", false, Command::Show)?;
+                menu.item("开机自启", prefs::starts(), Command::Startup)?;
                 menu.item(
                     if self.panel.expanded() {
                         "折叠窗口"
@@ -704,6 +806,9 @@ impl App {
                 if self.clipboard.is_some() {
                     menu.item("剪贴板历史", false, Command::Clipboard(false))?;
                 }
+                if self.view.audio {
+                    menu.item("显示已隐藏设备", false, Command::Hidden)?;
+                }
                 if prefs::module("Translate") {
                     menu.item("文本翻译…", false, Command::Translate)?;
                     menu.item("百度翻译设置…", false, Command::TranslateSettings)?;
@@ -712,6 +817,7 @@ impl App {
                     menu.item("清理内存", false, Command::Clean)?;
                     menu.item("选择清理项目…", false, Command::Options)?;
                 }
+                menu.item("设置…", false, Command::Settings(0))?;
                 menu.item("刷新状态", false, Command::Refresh)?;
                 menu.separator()?;
                 menu.item("退出 OneBox", false, Command::Exit)?;
@@ -741,6 +847,44 @@ impl App {
     }
     fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Settings(tab) => {
+                let sender = self.sender.clone();
+                crate::settings::open(self.hwnd, tab, move |keys| {
+                    let _ = sender.send(Event::Applied(keys));
+                })?;
+            }
+            Command::Startup => prefs::startup(!prefs::starts())?,
+            Command::DeviceShortcut(name) => {
+                let current = prefs::device_key(&name).unwrap_or_default();
+                if let Some(v) = crate::input::shortcut(self.hwnd, current, true)? {
+                    prefs::set_device(&name, "hotkey", v)?;
+                    self.refresh_slow();
+                }
+            }
+            Command::Hidden => {
+                if let Some(audio) = &mut self.audio {
+                    let hidden: Vec<_> = audio
+                        .all_devices()?
+                        .into_iter()
+                        .filter(|d| prefs::hidden(&d.name))
+                        .collect();
+                    if hidden.is_empty() {
+                        self.note("没有已隐藏的设备");
+                    } else {
+                        let mut menu = Popup::new()?;
+                        for d in hidden {
+                            menu.item(&d.name, false, Command::HideDevice(d.name.clone(), false))?;
+                        }
+                        if let Some(c) = menu.pick(self.hwnd) {
+                            self.command(c)?
+                        }
+                    }
+                }
+            }
+            Command::HideDevice(name, hidden) => {
+                prefs::set_device(&name, "hidden", hidden as u32)?;
+                self.refresh_slow();
+            }
             Command::Region => {
                 if self.selecting || self.translating {
                     return Ok(());
@@ -1035,7 +1179,7 @@ impl App {
             WM_RBUTTONUP => match view::hit(&self.hits, x, y) {
                 Some(Action::Translate) => self.menu(Action::Translate)?,
                 Some(Action::Plan(_) | Action::Power) => self.menu(Action::Power)?,
-                Some(Action::Device(_) | Action::Output) => self.menu(Action::Output)?,
+                Some(a @ (Action::Device(_) | Action::Output)) => self.menu(a)?,
                 Some(Action::Monitor) => self.menu(Action::Monitor)?,
                 Some(Action::Slot(i)) => {
                     if let Some(launcher) = &mut self.view.launcher {

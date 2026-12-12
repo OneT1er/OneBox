@@ -231,6 +231,21 @@ pub fn monitor() -> Receiver<Option<Snapshot>> {
     });
     rx
 }
+pub fn catalog() -> io::Result<Snapshot> {
+    let (mut pipe, req) = connect(
+        SUBSCRIBE,
+        json!({"selectedSensors":[],"includeCatalog":true,"minimumIntervalMilliseconds":1000}),
+    )?;
+    let end = Instant::now() + Duration::from_secs(25);
+    while Instant::now() < end {
+        pipe.deadline = end;
+        let sample = req.receive::<Snapshot>(&mut pipe)?;
+        if sample.ready && sample.catalog_included {
+            return Ok(sample);
+        }
+    }
+    Err(io::Error::other("传感器目录暂不可用"))
+}
 
 #[cfg(test)]
 mod tests {
@@ -265,6 +280,19 @@ mod tests {
                 snapshot.gpu_temperature.is_some()
             );
         }
+    }
+    #[test]
+    #[ignore = "requires an installed OneBoxSvc in the current user session"]
+    fn running_service_catalog() {
+        let snapshot = catalog().unwrap();
+        assert!(!snapshot.sensors.is_empty());
+        assert!(
+            snapshot
+                .sensors
+                .iter()
+                .any(|s| s.sensor_type == "Temperature")
+        );
+        println!("Catalog returned {} sensors", snapshot.sensors.len());
     }
     #[test]
     fn current_user_is_not_the_system_service() {

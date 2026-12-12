@@ -1,4 +1,4 @@
-param([ValidateSet('debug','release')][string]$Configuration='release', [switch]$WithService)
+param([ValidateSet('debug','release')][string]$Configuration='release', [switch]$WithService, [switch]$Measure)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'artifacts\rust-target' }
@@ -14,10 +14,16 @@ $start.RedirectStandardError = $true
 $p = [Diagnostics.Process]::Start($start)
 try {
     $err = $p.StandardError.ReadToEndAsync()
-    Start-Sleep -Milliseconds 4200
-    if ($p.HasExited) { throw "Early exit $($p.ExitCode) $($err.Result)" }
-    $p.Refresh()
-    Write-Output ("Private MiB {0:n2}   Working set MiB {1:n2}" -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB))
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $delay = if ($Measure) { 500 } else { 4200 }
+    do {
+        if ($p.WaitForExit($delay)) {
+            if ($timer.ElapsedMilliseconds -lt 4200) { throw "Early exit $($p.ExitCode) $($err.Result)" }
+            break
+        }
+        $p.Refresh()
+        Write-Output ("{0,5:n1}s   Private MiB {1:n2}   Working set MiB {2:n2}  Threads {3}" -f $timer.Elapsed.TotalSeconds, ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), $p.Threads.Count)
+    } while ($Measure -and $timer.ElapsedMilliseconds -lt 11000)
     if (!$p.WaitForExit(11000)) { throw 'Timed out' }
     if ($p.ExitCode) { throw "Exit $($p.ExitCode) $($err.Result)" }
 }
@@ -26,7 +32,7 @@ finally {
     $p.Dispose()
 }
 Add-Type -AssemblyName System.Drawing
-foreach ($name in 'expanded','collapsed','sections','chart','image-translation','toast','translation','clipboard') {
+foreach ($name in 'expanded','collapsed','sections','chart','image-translation','toast','translation','clipboard','settings') {
     $bitmap = [Drawing.Bitmap]::FromFile((Join-Path $dir "$name.bmp"))
     try {
         if ($bitmap.Width -lt 150 -or $bitmap.Height -lt 22) { throw 'Invalid dimensions' }

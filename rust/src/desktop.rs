@@ -41,6 +41,9 @@ pub fn exe_name(hwnd: HWND) -> Option<(u32, String)> {
 }
 
 pub fn shortcut_name(key: u32) -> String {
+    if key == 0 {
+        return "未设置".into();
+    }
     let mut label = String::new();
     for (bit, name) in [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")] {
         if key >> 16 & bit != 0 {

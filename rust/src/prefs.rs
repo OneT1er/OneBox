@@ -58,11 +58,14 @@ pub fn number<T: std::str::FromStr>(key: &str) -> Option<T> {
     get(key)?.parse().ok()
 }
 pub fn set(key: &str, value: impl ToString) -> Result<()> {
+    write(APP, key, value)
+}
+fn write(path: PCWSTR, key: &str, value: impl ToString) -> Result<()> {
     let value = HSTRING::from(value.to_string());
     unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
-            APP,
+            path,
             &HSTRING::from(key),
             REG_SZ.0,
             Some(value.as_ptr().cast()),
@@ -76,4 +79,50 @@ pub fn hidden(device: &str) -> bool {
 }
 pub fn device_key(device: &str) -> Option<u32> {
     read(DEVICES, &format!("{device}:hotkey"))?.parse().ok()
+}
+pub fn set_device(device: &str, name: &str, value: u32) -> Result<()> {
+    write(DEVICES, &format!("{device}:{name}"), value)
+}
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+pub fn installed() -> bool {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!("SYSTEM\\CurrentControlSet\\Services\\OneBoxSvc"),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let _ = RegCloseKey(key);
+        true
+    }
+}
+pub fn starts() -> bool {
+    enabled(
+        "AutoStart.Enabled",
+        installed() || read(RUN, "OneBox").is_some(),
+    )
+}
+pub fn startup(on: bool) -> Result<()> {
+    let svc = installed();
+    if on && !svc {
+        write(
+            RUN,
+            "OneBox",
+            format!("\"{}\"", std::env::current_exe()?.display()),
+        )?;
+    } else if read(RUN, "OneBox").is_some() {
+        unsafe {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("OneBox")).ok()?;
+        }
+    }
+    if on {
+        set("AutoStart.LastMethod", if svc { 3 } else { 1 })?;
+    }
+    set("AutoStart.Enabled", on as u8)
 }

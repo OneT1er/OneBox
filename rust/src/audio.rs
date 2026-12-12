@@ -53,6 +53,11 @@ impl Audio {
     }
 
     pub fn refresh(&mut self) -> Result<Vec<Device>> {
+        let mut devices = self.all_devices()?;
+        devices.retain(|d| !prefs::hidden(&d.name));
+        Ok(devices)
+    }
+    pub fn all_devices(&mut self) -> Result<Vec<Device>> {
         let mut devices = vec![];
         unsafe {
             let default = self
@@ -73,9 +78,6 @@ impl Audio {
                 let Ok(name) = friendly_name(&d) else {
                     continue;
                 };
-                if prefs::hidden(&name) {
-                    continue;
-                }
                 let id = take_string(d.GetId()?);
                 let hotkey = prefs::device_key(&name);
                 devices.push(Device {

@@ -12,6 +12,7 @@ mod panel;
 mod prefs;
 mod screenshot;
 mod service;
+mod settings;
 mod storage;
 mod symbols;
 mod text_window;

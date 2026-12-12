@@ -235,7 +235,7 @@ pub struct History {
     worker: Option<JoinHandle<()>>,
     selected: Vec<String>,
 }
-fn matches(key: &str, other: &str) -> bool {
+pub fn matches(key: &str, other: &str) -> bool {
     let mut a = key.split('|');
     let mut b = other.split('|');
     (0..3).all(|_| match (a.next(), b.next()) {
@@ -244,6 +244,14 @@ fn matches(key: &str, other: &str) -> bool {
     })
 }
 impl History {
+    pub fn reload_metrics(&mut self) {
+        self.selected = prefs::get("Monitor.Metrics")
+            .unwrap_or_default()
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
     pub fn new(persist: bool) -> Self {
         let data = Data::default();
         let mut history = Self {

@@ -4,7 +4,11 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::KeyboardAndMouse::*,
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::*,
+        },
     },
     core::{Error, HSTRING, Result},
 };
@@ -31,6 +35,57 @@ impl<'a> Field<'a> {
 struct Form<'a> {
     fields: &'a [Field<'a>],
     values: Vec<String>,
+    key: Option<u32>,
+}
+
+unsafe extern "system" fn key_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_CHAR || msg == WM_SYSCHAR {
+            return LRESULT(0);
+        }
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+            && let Ok(parent) = GetParent(hwnd)
+        {
+            let vk = VIRTUAL_KEY(wp.0 as u16);
+            if matches!(vk, VK_ESCAPE | VK_TAB | VK_RETURN) {
+                return DefSubclassProc(hwnd, msg, wp, lp);
+            }
+            if matches!(vk, VK_CONTROL | VK_MENU | VK_SHIFT | VK_LWIN | VK_RWIN) {
+                return LRESULT(0);
+            }
+            let mut mods = 0;
+            for (key, bit) in [
+                (VK_MENU, 1),
+                (VK_CONTROL, 2),
+                (VK_SHIFT, 4),
+                (VK_LWIN, 8),
+                (VK_RWIN, 8),
+            ] {
+                if GetKeyState(key.0 as i32) < 0 {
+                    mods |= bit;
+                }
+            }
+            let key = if matches!(vk, VK_DELETE | VK_BACK) && mods == 0 {
+                0
+            } else {
+                mods << 16 | vk.0 as u32
+            };
+            let form = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut Form;
+            if !form.is_null() {
+                (*form).key = Some(key);
+                let _ = SetWindowTextW(hwnd, &HSTRING::from(crate::desktop::shortcut_name(key)));
+            }
+            return LRESULT(0);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
 }
 
 unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -48,6 +103,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let form = &*(lp.0 as *const Form);
                 for (i, field) in form.fields.iter().enumerate() {
                     let _ = SetDlgItemTextW(hwnd, FIELD + i as i32, &HSTRING::from(field.initial));
+                }
+                if form.key.is_some()
+                    && let Ok(edit) = GetDlgItem(Some(hwnd), FIELD)
+                {
+                    let _ = SetWindowSubclass(edit, Some(key_proc), 1, 0);
                 }
                 1
             }
@@ -196,6 +256,7 @@ pub fn ask(
     let mut form = Form {
         fields,
         values: Vec::new(),
+        key: None,
     };
     // The call is synchronous. The stack-owned form and template both
     // outlive every notification, including destruction of the dialog.
@@ -212,5 +273,45 @@ pub fn ask(
         -1 => Err(Error::from_thread()),
         n if n == IDOK.0 as isize => Ok(Some(form.values)),
         _ => Ok(None),
+    }
+}
+pub fn shortcut(owner: HWND, current: u32, check: bool) -> Result<Option<u32>> {
+    let label = crate::desktop::shortcut_name(current);
+    let fields = [Field::text("按下快捷键，按退格键清除", &label)];
+    let layout = template("设置快捷键", &fields, "确定");
+    let mut form = Form {
+        fields: &fields,
+        values: vec![],
+        key: Some(current),
+    };
+    unsafe {
+        let result = DialogBoxIndirectParamW(
+            None,
+            layout.as_ptr().cast(),
+            Some(owner),
+            Some(dialog),
+            LPARAM((&raw mut form) as isize),
+        );
+        if result < 0 {
+            return Err(Error::from_thread());
+        }
+        if result != IDOK.0 as isize {
+            return Ok(None);
+        }
+        let value = form.key.unwrap_or(0);
+        if check && value != 0 && value != current {
+            if RegisterHotKey(
+                Some(owner),
+                0xbe00,
+                HOT_KEY_MODIFIERS(value >> 16),
+                value & 0xffff,
+            )
+            .is_err()
+            {
+                return Err(Error::new(E_FAIL, "快捷键已被占用，请重新设置"));
+            }
+            UnregisterHotKey(Some(owner), 0xbe00)?;
+        }
+        Ok(Some(value))
     }
 }

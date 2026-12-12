@@ -29,7 +29,7 @@ pub struct Output {
 }
 pub type Outcome = std::result::Result<Output, String>;
 
-fn protect(key: &str) -> Result<String> {
+pub fn protect(key: &str) -> Result<String> {
     let bytes = storage::protect(key.as_bytes(), ENTROPY)?;
     Ok(format!("DP1:{}", storage::encode(&bytes)?))
 }
@@ -45,7 +45,7 @@ fn pref(key: &str, default: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.into())
 }
-fn key_valid(key: &str) -> bool {
+pub fn key_valid(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
 }
 pub fn settings(owner: HWND) -> Result<bool> {

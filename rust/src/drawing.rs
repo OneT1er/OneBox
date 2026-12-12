@@ -164,6 +164,11 @@ impl Canvas {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = HashMap::new();
+            let preferred = windows::core::HSTRING::from(
+                crate::prefs::get("App.FontFamily")
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "Microsoft YaHei UI".into()),
+            );
             for (font, em, bold) in [
                 (Font::Paragraph, 13., false),
                 (Font::Label, 12., false),
@@ -181,7 +186,7 @@ impl Canvas {
                     let family = if font == Font::Icon {
                         w!("Segoe MDL2 Assets")
                     } else {
-                        w!("Microsoft YaHei UI")
+                        windows::core::PCWSTR(preferred.as_ptr())
                     };
                     let weight = if bold {
                         DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -343,6 +348,14 @@ impl Canvas {
                 Some(&blend),
                 ULW_ALPHA,
             )
+        }
+    }
+    pub fn clip(&self, area: Rect, draw: impl FnOnce()) {
+        unsafe {
+            self.target
+                .PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
+            draw();
+            self.target.PopAxisAlignedClip();
         }
     }
     pub fn fill(&self, bounds: Rect, radius: f32, rgb: u32) {

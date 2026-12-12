@@ -90,6 +90,8 @@ struct Response<R> {
 #[derive(Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(default)]
+    pub sensors: Vec<Sensor>,
     pub ready: bool,
     #[serde(default)]
     pub selection_applied: bool,
@@ -99,6 +101,14 @@ pub struct Snapshot {
     pub gpu_temperature: Option<f32>,
     #[serde(default)]
     pub metrics: Vec<Metric>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Sensor {
+    pub hardware_name: String,
+    pub sensor_type: String,
+    pub sensor_name: String,
 }
 
 #[derive(Deserialize, Debug)]
