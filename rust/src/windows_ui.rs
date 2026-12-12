@@ -171,6 +171,17 @@ pub trait Content {
     fn draw(&mut self, c: &Canvas, frame: Frame);
     fn click(&mut self, frame: Frame) -> Result<()>;
     fn refresh(&mut self) {}
+    fn draggable_title(&self, _frame: Frame) -> bool {
+        true
+    }
+    fn dragging(&self) -> bool {
+        false
+    }
+    fn drag(&mut self, _frame: Frame) {}
+    fn end_drag(&mut self) {}
+    fn refresh_ms(&self) -> u32 {
+        1000
+    }
     fn scroll(&mut self, _frame: Frame, _dir: f32, _ctrl: bool, _shift: bool) {}
 }
 pub fn preview(
@@ -227,6 +238,7 @@ pub fn open(
         y: -1.,
         ..Default::default()
     };
+    let interval = content.refresh_ms();
     let hwnd = create(
         title,
         WINDOW_EX_STYLE::default(),
@@ -266,7 +278,7 @@ pub fn open(
                                 close(hwnd);
                                 return Some(LRESULT(0));
                             }
-                            if frame.y < 40. {
+                            if frame.y < 40. && content.draggable_title(frame) {
                                 let _ = ReleaseCapture();
                                 SendMessageW(
                                     hwnd,
@@ -284,6 +296,17 @@ pub fn open(
                                     MB_ICONWARNING,
                                 );
                             }
+                            if content.dragging() {
+                                SetCapture(hwnd);
+                            }
+                        } else if content.dragging() {
+                            content.drag(frame);
+                        }
+                    }
+                    WM_LBUTTONUP | WM_CAPTURECHANGED if content.dragging() => {
+                        content.end_drag();
+                        if msg == WM_LBUTTONUP {
+                            let _ = ReleaseCapture();
                         }
                     }
                     WM_MOUSEWHEEL => {
@@ -319,7 +342,7 @@ pub fn open(
         if !IsWindow(Some(hwnd)).as_bool() {
             return Err(Error::from(E_FAIL));
         }
-        SetTimer(Some(hwnd), 1, 1000, None);
+        SetTimer(Some(hwnd), 1, interval, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }

@@ -32,6 +32,7 @@ use windows::{
 };
 
 enum Event {
+    StudioOptions,
     Applied(Vec<String>),
     Screenshot(screenshot::Report),
     Region(Result<Option<Vec<u8>>>),
@@ -42,6 +43,7 @@ enum Event {
     Clean(std::io::Result<u64>),
 }
 enum Command {
+    Studio,
     Settings(usize),
     Startup,
     Hidden,
@@ -178,6 +180,9 @@ impl App {
 
     pub fn init(&mut self) -> Result<()> {
         if self.smoke.is_none() {
+            if let Some(studio) = &self.view.studio {
+                studio.borrow_mut().initialize();
+            }
             let sender = self.sender.clone();
             match screenshot::Watch::start(self.shooting.clone(), move |result| {
                 let _ = sender.send(Event::Screenshot(result));
@@ -350,7 +355,11 @@ impl App {
                 self.view.devices = audio.refresh().unwrap_or_default();
             }
         }
-        if self.smoke.is_none() && !self.keys.refresh(self.hwnd, &self.view.devices) {
+        if self.smoke.is_none()
+            && !self
+                .keys
+                .refresh(self.hwnd, &self.view.devices, self.view.studio.as_ref())
+        {
             self.note("部分热键已被占用");
         }
         self.last_slow = Instant::now();
@@ -424,6 +433,20 @@ impl App {
         }
         let changed = |key: &str| keys.iter().any(|s| s == key);
         let mut next = View::load();
+        if let Some(studio) = &self.view.studio {
+            if let Some(reloaded) = &next.studio {
+                studio.borrow_mut().config.auto_start_audio =
+                    reloaded.borrow().config.auto_start_audio;
+                next.studio = Some(studio.clone());
+            } else {
+                studio.borrow_mut().stop();
+                if let Some(hwnd) = studio.borrow().window {
+                    crate::windows_ui::close(hwnd);
+                }
+            }
+        } else if let Some(studio) = &next.studio {
+            studio.borrow_mut().initialize();
+        }
         if self.view.temp != next.temp {
             self.history = crate::history::History::new(next.temp);
         } else {
@@ -496,11 +519,36 @@ impl App {
         }
         let now = Instant::now();
         let mut redraw = self.panel.tick(now);
+        if self.smoke.is_none()
+            && let Some(studio) = self.view.studio.clone()
+            && let Ok(mut control) = studio.try_borrow_mut()
+        {
+            let error = control.poll();
+            redraw |= std::mem::take(&mut control.dirty);
+            let keys = std::mem::take(&mut control.keys_changed);
+            drop(control);
+            if let Some(msg) = error {
+                self.note(msg);
+                redraw = true;
+            }
+            if keys
+                && !self
+                    .keys
+                    .refresh(self.hwnd, &self.view.devices, self.view.studio.as_ref())
+            {
+                self.note("部分热键已被占用");
+            }
+        }
         if let Some(launcher) = &mut self.view.launcher {
             redraw |= launcher.web.update(&launcher.paths, self.smoke.is_none());
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::StudioOptions => {
+                    if let Err(e) = self.command(Command::Settings(7)) {
+                        self.error(e);
+                    }
+                }
                 Event::Applied(keys) => {
                     if let Err(e) = self.apply_settings(&keys) {
                         self.error(e)
@@ -650,6 +698,17 @@ impl App {
         canvas.begin(size, self.scale)?;
         self.view.draw(&canvas, &self.panel);
         canvas.finish_bmp(&dir.join("sections.bmp"))?;
+        let saved = self
+            .view
+            .studio
+            .replace(crate::studio::control::Controller::load());
+        let closed = std::mem::replace(&mut self.view.studio_closed, false);
+        let size = self.dimensions();
+        canvas.begin(size, self.scale)?;
+        self.view.draw(&canvas, &self.panel);
+        canvas.finish_bmp(&dir.join("with-onemic.bmp"))?;
+        self.view.studio = saved;
+        self.view.studio_closed = closed;
         (
             self.view.power_closed,
             self.view.audio_closed,
@@ -659,6 +718,7 @@ impl App {
         crate::toast::preview(dir)?;
         crate::text_window::preview(self.hwnd, dir)?;
         crate::settings::preview(dir)?;
+        crate::studio::window::preview(dir)?;
         clipboard::preview(self.hwnd, dir)?;
         crate::translated_image::preview(dir)
     }
@@ -807,6 +867,9 @@ impl App {
                     Command::ExpandManual,
                 )?;
                 menu.separator()?;
+                if self.view.studio.is_some() {
+                    menu.item("OneMic", false, Command::Studio)?;
+                }
                 if self.clipboard.is_some() {
                     menu.item("剪贴板历史", false, Command::Clipboard(false))?;
                 }
@@ -851,6 +914,14 @@ impl App {
     }
     fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Studio => {
+                if let Some(studio) = &self.view.studio {
+                    let sender = self.sender.clone();
+                    crate::studio::window::open(self.hwnd, studio.clone(), move || {
+                        let _ = sender.send(Event::StudioOptions);
+                    })?;
+                }
+            }
             Command::Settings(tab) => {
                 let sender = self.sender.clone();
                 crate::settings::open(self.hwnd, tab, move |keys| {
@@ -972,6 +1043,15 @@ impl App {
     }
     fn hotkey(&mut self, id: i32) -> Result<()> {
         match id {
+            STUDIO_SWITCH..=0xbf84 if let Some(studio) = &self.view.studio => {
+                studio
+                    .borrow_mut()
+                    .toggle(crate::studio::control::SWITCHES[(id - STUDIO_SWITCH) as usize].1)?;
+            }
+            STUDIO_STOP if let Some(studio) = &self.view.studio => studio.borrow_mut().stop_sound(),
+            STUDIO_SOUND..=0xbfcf if let Some(studio) = &self.view.studio => {
+                studio.borrow_mut().play((id - STUDIO_SOUND) as usize)?
+            }
             SCREENSHOT if !self.shooting.swap(true, Ordering::AcqRel) => {
                 let sender = self.sender.clone();
                 let active = self.shooting.clone();
@@ -1018,6 +1098,19 @@ impl App {
     }
     fn click(&mut self, action: Action, x: f32) -> Result<()> {
         match action {
+            Action::OneMic => {
+                self.view.studio_closed = !self.view.studio_closed;
+                prefs::set("UI.OneMicCollapsed", self.view.studio_closed as u8)?;
+            }
+            Action::Studio(button) => match button {
+                crate::studio::control::Button::Open => self.command(Command::Studio)?,
+                crate::studio::control::Button::Settings => self.command(Command::Settings(7))?,
+                _ => {
+                    if let Some(studio) = &self.view.studio {
+                        studio.borrow_mut().toggle(button)?;
+                    }
+                }
+            },
             Action::Trend => crate::chart::show(self.hwnd, self.history.data.clone())?,
             Action::Gallery => crate::capture::gallery()?,
             Action::Power => {

@@ -11,6 +11,9 @@ name = "OneBox"
 path = "src/main.rs"
 
 [dependencies]
+libloading = "0.9"
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "load-dynamic"] }
+rustfft = "6.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows = { version = "0.62", features = [
@@ -24,6 +27,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Imaging",
     "Win32_Graphics_Dwm",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_KernelStreaming",
+    "Win32_System_Services",
     "Win32_Networking_WinHttp",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",

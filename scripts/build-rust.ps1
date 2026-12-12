@@ -18,4 +18,23 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 foreach ($file in 'deep_filter_ladspa.dll','DeepFilterNet.LICENSE.txt','NOTICE.md') {
     Copy-Item -LiteralPath "$native\$file" -Destination $dest -Force
 }
+$packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+$ort = Join-Path $packages 'microsoft.ml.onnxruntime\1.23.2'
+$rn = Join-Path $packages 'yellowdogman.rrnoise.net\0.1.9'
+$models = Join-Path $root 'src\AudioStudio\Models'
+$files = @{
+    "$ort\runtimes\win-x64\native\onnxruntime.dll"='DEC964AB1EE36CC9B0AE247D13B376627992FC57DEC0454354017AB8FD84F1EA'
+    "$rn\runtimes\win-x64\native\rnnoise.dll"='12E19BF7A18D13E092A5FBE5A7C5B2081F5E7B56F6D77AEAB5837335F44CEEDF'
+    "$models\gtcrn_simple.onnx"='B4718DF6228E7BDF1A8A435CF98F838636EB2FD331ACABF86BA87C5192EBCB87'
+}
+foreach ($file in $files.Keys) {
+    if (!(Test-Path -LiteralPath $file)) { throw "Missing $file. Restore OneBox audio packages before building." }
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $files[$file]) { throw "Unexpected audio asset hash for $file" }
+    if ($file.EndsWith('.dll')) { Copy-Item -LiteralPath $file -Destination $dest -Force }
+}
+Copy-Item -LiteralPath "$ort\LICENSE" -Destination "$dest\OnnxRuntime.LICENSE.txt" -Force
+Copy-Item -LiteralPath "$ort\ThirdPartyNotices.txt" -Destination "$dest\OnnxRuntime.ThirdPartyNotices.txt" -Force
+$modelDest = Join-Path $out 'AudioStudio\Models'
+New-Item -ItemType Directory -Force -Path $modelDest | Out-Null
+Get-ChildItem -LiteralPath $models -File | Copy-Item -Destination $modelDest -Force
 Get-Item -LiteralPath "$out\OneBox.exe" | Select-Object FullName,Length

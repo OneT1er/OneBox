@@ -17,12 +17,22 @@ pub const TRANSLATE: i32 = 0xbfff;
 pub const IMAGE_TRANSLATE: i32 = 0xbfd1;
 pub const CLIPBOARD: i32 = 0xbfd0;
 pub const SCREENSHOT: i32 = 0xbffe;
+pub const STUDIO_SWITCH: i32 = 0xbf80;
+pub const STUDIO_STOP: i32 = 0xbf8f;
+pub const STUDIO_SOUND: i32 = 0xbf90;
 
 pub fn exe_name(hwnd: HWND) -> Option<(u32, String)> {
+    let mut id = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut id));
+    }
+    let path = process_path(id)?;
+    let name = std::path::Path::new(&path).file_stem()?.to_str()?;
+    Some((id, name.to_owned()))
+}
+pub fn process_path(id: u32) -> Option<String> {
     use windows::{Win32::System::Threading::*, core::PWSTR};
     unsafe {
-        let mut id = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut id));
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
         let mut path = vec![0u16; 32768];
         let mut len = path.len() as u32;
@@ -34,9 +44,7 @@ pub fn exe_name(hwnd: HWND) -> Option<(u32, String)> {
         );
         let _ = CloseHandle(handle);
         result.ok()?;
-        let value = String::from_utf16_lossy(&path[..len as usize]);
-        let name = std::path::Path::new(&value).file_stem()?.to_str()?;
-        Some((id, name.to_owned()))
+        Some(String::from_utf16_lossy(&path[..len as usize]))
     }
 }
 
@@ -241,10 +249,31 @@ impl Hotkeys {
             }
         }
     }
-    pub fn refresh(&mut self, hwnd: HWND, devices: &[Device]) -> bool {
+    pub fn refresh(
+        &mut self,
+        hwnd: HWND,
+        devices: &[Device],
+        studio: Option<&crate::studio::control::Shared>,
+    ) -> bool {
         self.clear(hwnd);
         let mut ok = true;
         ok &= self.register(hwnd, SCREENSHOT, prefs::number("Screenshot.Hotkey"));
+        if let Some(shared) = studio {
+            for (i, (name, _)) in crate::studio::control::SWITCHES.iter().enumerate() {
+                ok &= self.register(
+                    hwnd,
+                    STUDIO_SWITCH + i as i32,
+                    prefs::number(&format!("AudioStudio.Hotkey.{name}")),
+                );
+            }
+            let controller = shared.borrow();
+            if !controller.config.sound_effects.is_empty() {
+                ok &= self.register(hwnd, STUDIO_STOP, Some(crate::studio::config::STOP));
+                for (i, sound) in controller.config.sound_effects.iter().enumerate() {
+                    ok &= self.register(hwnd, STUDIO_SOUND + i as i32, Some(sound.hotkey));
+                }
+            }
+        }
         if prefs::module("Clipboard") {
             ok &= self.register(hwnd, CLIPBOARD, prefs::number("Clipboard.Hotkey"));
         }

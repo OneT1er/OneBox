@@ -25,14 +25,14 @@ pub struct Audio {
     current: String,
 }
 
-fn take_string(s: PWSTR) -> String {
+pub fn take_string(s: PWSTR) -> String {
     unsafe {
         let text = s.to_string().unwrap_or_default();
         CoTaskMemFree(Some(s.0.cast()));
         text
     }
 }
-fn friendly_name(device: &IMMDevice) -> Result<String> {
+pub fn friendly_name(device: &IMMDevice) -> Result<String> {
     unsafe {
         let props = device.OpenPropertyStore(STGM_READ)?;
         let mut value = props.GetValue(&PKEY_Device_FriendlyName)?;

@@ -32,6 +32,8 @@ pub enum Action {
     Mute,
     Clean,
     Monitor,
+    OneMic,
+    Studio(crate::studio::control::Button),
     Clipboard,
     Translate,
     Gallery,
@@ -64,6 +66,8 @@ pub struct View {
     pub power_closed: bool,
     pub audio_closed: bool,
     pub metrics_closed: bool,
+    pub studio_closed: bool,
+    pub studio: Option<crate::studio::control::Shared>,
     pub tools: Vec<(Action, &'static str, &'static str)>,
     pub launcher: Option<crate::launcher::Launcher>,
     pub plans: Vec<Plan>,
@@ -98,6 +102,8 @@ impl View {
             power_closed: prefs::enabled("UI.PowerCollapsed", false),
             audio_closed: prefs::enabled("UI.AudioCollapsed", false),
             metrics_closed: prefs::enabled("UI.MetricsCollapsed", false),
+            studio_closed: prefs::enabled("UI.OneMicCollapsed", false),
+            studio: prefs::module("OneMic").then(crate::studio::control::Controller::load),
             temp: prefs::module("Temp"),
             power: prefs::module("Power"),
             audio: prefs::module("Audio"),
@@ -142,6 +148,11 @@ impl View {
             }
             + if self.audio {
                 self.audio_height() + 8.
+            } else {
+                0.
+            }
+            + if self.studio.is_some() {
+                if self.studio_closed { 48. } else { 152. }
             } else {
                 0.
             }
@@ -460,6 +471,75 @@ impl View {
                 if self.volume.is_some() {
                     hits.push(Hit(mute, Action::Mute));
                     hits.push(Hit(bar, Action::Volume));
+                }
+            }
+            y += h + 8.;
+        }
+        if let Some(studio) = &self.studio {
+            use crate::studio::control::{BUTTONS, Button};
+            let controller = studio.borrow();
+            let h = if self.studio_closed { 40. } else { 144. };
+            hits.push(header(
+                y,
+                h,
+                Action::OneMic,
+                "OneMic",
+                "OneMic",
+                self.studio_closed,
+            ));
+            let s = &controller.config;
+            let noise = if s.denoise {
+                format!("降噪 {}", s.model)
+            } else {
+                "降噪关".into()
+            };
+            let sharing = if controller.running {
+                "共享中"
+            } else if controller.wanted {
+                "连接中"
+            } else {
+                "未共享"
+            };
+            c.text(
+                &format!("{noise} · {sharing}"),
+                rect(92., y, 148., 40.),
+                Small,
+                Right,
+                SOFT,
+            );
+            if !self.studio_closed {
+                for (i, button) in BUTTONS.into_iter().enumerate() {
+                    let x = 19. + (i % 4) as f32 * 62.;
+                    let top = y + 38. + (i / 4) as f32 * 50.;
+                    let r = rect(x, top, 56., 44.);
+                    let (symbol, active) = controller.state(button);
+                    let action = Action::Studio(button);
+                    c.fill(
+                        r,
+                        7.,
+                        if active {
+                            PRIMARY
+                        } else if self.hover == Some(action) {
+                            HOVER
+                        } else {
+                            RAISED
+                        },
+                    );
+                    if active {
+                        c.fill(rect(x + 1., top + 1., 54., 42.), 6., 0x3a3650);
+                    }
+                    c.symbol(
+                        symbol,
+                        rect(x + 19., top + 13., 18., 18.),
+                        if button == Button::Explode {
+                            0xff828c
+                        } else if active {
+                            TEXT
+                        } else {
+                            SOFT
+                        },
+                    );
+                    hits.push(Hit(r, action));
                 }
             }
             y += h + 8.;

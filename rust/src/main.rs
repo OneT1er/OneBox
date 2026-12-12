@@ -16,6 +16,7 @@ mod screenshot;
 mod service;
 mod settings;
 mod storage;
+mod studio;
 mod symbols;
 mod text_window;
 mod timestamp;
@@ -123,6 +124,13 @@ fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [flag] if flag == "--audio-test") {
+        if let Err(err) = studio::test_models() {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(args.as_slice(), [flag] if flag == "--audio-denoise-worker") {
         let code = denoise::worker().unwrap_or_else(|err| {
             eprintln!("{err}");
