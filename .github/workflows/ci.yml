@@ -26,6 +26,22 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Set up Rust for Windows x64
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          if ($LASTEXITCODE) { throw 'Rust installation failed' }
+          rustup default stable
+          rustc -vV
+
+      - name: Check and test Rust
+        run: |
+          ./scripts/rust.ps1 fmt --check
+          if ($LASTEXITCODE) { throw 'Rust formatting failed' }
+          ./scripts/rust.ps1 clippy --locked --all-targets '--' '-Dwarnings'
+          if ($LASTEXITCODE) { throw 'Rust lint failed' }
+          ./scripts/rust.ps1 test --locked
+          if ($LASTEXITCODE) { throw 'Rust tests failed' }
+
       - name: Build
         run: |
           dotnet build OneBox.sln -c Release

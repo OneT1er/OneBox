@@ -878,6 +878,23 @@ pub fn translation(owner: HWND) -> Result<bool> {
     windows_ui::modal(owner, "OneBox 设置", 560., 700., settings)?;
     Ok(accepted.get())
 }
+#[cfg(test)]
+pub(crate) fn screenshot(
+    dir: &std::path::Path,
+    snapshot: Snapshot,
+    metrics: &[&str],
+) -> Result<()> {
+    let mut ui = Settings::new(0, |_| panic!("screenshots must not persist settings"));
+    ui.preview = true;
+    ui.switch(6);
+    ui.live.borrow_mut().snapshot = Some(snapshot);
+    ui.current.insert(METRICS.into(), metrics.join(";"));
+    ui.current.insert(PINNED.into(), metrics[..3].join(","));
+    for field in &ui.rows {
+        ui.current.insert(field.key.clone(), field.default.clone());
+    }
+    windows_ui::preview(&dir.join("performance.bmp"), 560, 700, ui)
+}
 pub fn preview(dir: &std::path::Path, snapshot: Option<Snapshot>) -> Result<()> {
     for (i, name) in [
         "settings",

@@ -80,6 +80,63 @@ fn record(res: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     res.extend(data);
     res.resize(res.len().next_multiple_of(4), 0);
 }
+// Windows version blocks are DWORD-aligned. Strings count UTF-16 units,
+// while binary values count bytes. Use Cargo's version for all three files.
+fn version_block(key: &str, value: &[u8], text: bool, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = vec![0, 0];
+    let length = value.len() as u16;
+    data.extend((if text { length / 2 } else { length }).to_le_bytes());
+    data.extend(u16::from(text).to_le_bytes());
+    data.extend(wide(key));
+    data.resize(data.len().next_multiple_of(4), 0);
+    data.extend(value);
+    for child in children {
+        data.resize(data.len().next_multiple_of(4), 0);
+        data.extend(child);
+    }
+    let size = u16::try_from(data.len()).unwrap();
+    data[..2].copy_from_slice(&size.to_le_bytes());
+    data
+}
+fn wide(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+fn version_info(name: &str) -> Vec<u8> {
+    let version = env!("CARGO_PKG_VERSION");
+    let number = |s: &str| u32::from(s.parse::<u16>().unwrap());
+    let ms =
+        number(env!("CARGO_PKG_VERSION_MAJOR")) << 16 | number(env!("CARGO_PKG_VERSION_MINOR"));
+    let ls = number(env!("CARGO_PKG_VERSION_PATCH")) << 16;
+    let fixed: Vec<u8> = [
+        0xfeef04bd, 0x10000, ms, ls, ms, ls, 0x3f, 0, 0x40004, 1, 0, 0, 0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let fields = [
+        ("FileDescription", name),
+        ("OriginalFilename", name),
+        ("ProductName", "OneBox"),
+        ("CompanyName", "OneT1er"),
+        ("FileVersion", version),
+        ("ProductVersion", version),
+    ]
+    .map(|(k, v)| version_block(k, &wide(v), true, &[]));
+    let strings = version_block("040904B0", &[], true, &fields);
+    let translation = version_block("Translation", &[9, 4, 0xb0, 4], false, &[]);
+    version_block(
+        "VS_VERSION_INFO",
+        &fixed,
+        false,
+        &[
+            version_block("StringFileInfo", &[], true, &[strings]),
+            version_block("VarFileInfo", &[], true, &[translation]),
+        ],
+    )
+}
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
@@ -104,6 +161,20 @@ fn main() {
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("OneBox.res");
     ico.extend(payload);
     fs::write(path.with_extension("ico"), ico).unwrap();
-    fs::write(&path, res).unwrap();
-    println!("cargo:rustc-link-arg-bin=OneBox={}", path.display());
+    for (bin, filename) in [
+        ("OneBox", "OneBox.exe"),
+        ("OneBoxHardware", "OneBox.Hardware.exe"),
+        ("OneBoxService", "OneBox.Service.exe"),
+    ] {
+        let mut resources = Vec::new();
+        if bin == "OneBox" {
+            resources.extend_from_slice(&res);
+        } else {
+            record(&mut resources, 0, 0, &[]);
+        }
+        record(&mut resources, 16, 1, &version_info(filename));
+        let output = path.with_file_name(format!("{bin}.res"));
+        fs::write(&output, resources).unwrap();
+        println!("cargo:rustc-link-arg-bin={bin}={}", output.display());
+    }
 }

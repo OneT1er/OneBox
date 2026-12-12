@@ -11,7 +11,7 @@ if ($LASTEXITCODE) { throw "Rust build failed with status $LASTEXITCODE" }
 $out = Join-Path $target $profile
 Copy-Item -LiteralPath "$out\OneBoxHardware.exe" -Destination "$out\OneBox.Hardware.exe" -Force
 Copy-Item -LiteralPath "$out\OneBoxService.exe" -Destination "$out\OneBox.Service.exe" -Force
-$dotnet = Join-Path $env:ProgramFiles 'dotnet'
+$dotnet = if ($env:DOTNET_ROOT) { $env:DOTNET_ROOT } else { Join-Path $env:ProgramFiles 'dotnet' }
 $sdk = Join-Path $dotnet 'dotnet.exe'
 $provider = Join-Path $out 'provider'
 $publish = @('publish', "$root\rust\provider\OneBox.Lhm.csproj", '-c', 'Release', '-r', 'win-x64', '--self-contained', 'false', '-o', $provider, '--nologo')
@@ -20,6 +20,7 @@ if ($Offline) { $publish += @('-p:NuGetAudit=false', "-p:RestoreSources=$root\ru
 if ($LASTEXITCODE) { throw 'Could not build LibreHardwareMonitor bindings' }
 $hostPack = Get-ChildItem -Directory -Path "$dotnet\packs\Microsoft.NETCore.App.Host.win-x64\10.*" |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$hostPack) { throw "Missing .NET 10 Windows x64 host pack under $dotnet" }
 Copy-Item -LiteralPath "$($hostPack.FullName)\runtimes\win-x64\native\nethost.dll" -Destination $provider -Force
 & "$out\OneBox.Hardware.exe" --startup-probe
 if ($LASTEXITCODE) { throw 'Could not load LibreHardwareMonitor bindings' }

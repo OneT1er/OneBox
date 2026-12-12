@@ -352,3 +352,6 @@ mod tests {
         assert_eq!(history::resolve(A, &s).unwrap().value, Some(39.));
     }
 }
+
+#[cfg(test)]
+mod screenshots;

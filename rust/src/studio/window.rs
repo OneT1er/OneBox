@@ -975,8 +975,14 @@ pub fn preview(dir: &Path) -> Result<()> {
         ctrl.status = "电平预览 · 未采集麦克风".into();
     }
     let mut panel = Window::new(shared.clone(), false, || {});
-    panel.devices.inputs = wasapi::devices(eCapture).unwrap_or_default();
-    panel.devices.outputs = wasapi::devices(eRender).unwrap_or_default();
+    // Screenshots are shared publicly. Never display a user's endpoint names.
+    let endpoint = |name: &str| wasapi::Endpoint {
+        id: name.into(),
+        name: name.into(),
+        default: true,
+    };
+    panel.devices.inputs = vec![endpoint("麦克风 (USB Audio)")];
+    panel.devices.outputs = vec![endpoint("CABLE Input (VB-Audio)")];
     windows_ui::preview(&dir.join("onemic.bmp"), 860, 640, panel)?;
     {
         let mut controller = shared.borrow_mut();

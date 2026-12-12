@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline, [switch]$SkipBuild)
+param([switch]$Offline, [switch]$SkipBuild, [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'artifacts\rust-target' }
@@ -11,11 +11,18 @@ if (![regex]::IsMatch((Get-Content -Raw -LiteralPath "$root\rust\Cargo.toml"), (
 if (!$SkipBuild) { & "$PSScriptRoot\build-rust.ps1" -Offline:$Offline }
 $package = Join-Path $root ('artifacts\rust-packages\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $stage = Join-Path $package 'stage'
-$dist = Join-Path $package 'output'
+$dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $package 'output' }
+if (Test-Path -LiteralPath $dist) { throw "Use a fresh package directory: $dist" }
 $ico = Get-ChildItem -LiteralPath "$build\build" -Recurse -Filter 'OneBox.ico' -File |
     Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (!$ico) { throw 'Missing application icon' }
 $executables = @('OneBox.exe','OneBox.Hardware.exe','OneBox.Service.exe')
+foreach ($exe in $executables) {
+    $metadata = (Get-Item -LiteralPath "$build\$exe").VersionInfo
+    if ($metadata.ProductVersion -cne $version -or $metadata.OriginalFilename -cne $exe) {
+        throw "Unexpected $exe metadata. Rebuild Rust for $version before packaging."
+    }
+}
 $required = $executables + @(
     'AudioStudio/Native/deep_filter_ladspa.dll', 'AudioStudio/Native/onnxruntime.dll',
     'AudioStudio/Native/rnnoise.dll', 'AudioStudio/Models/gtcrn_simple.onnx',
@@ -43,11 +50,11 @@ foreach ($exe in 'OneBox.Hardware.exe','OneBox.Service.exe') {
     & "$stage\$exe" --startup-probe
     if ($LASTEXITCODE) { throw "Startup failure in $exe" }
 }
-$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+$dotnet = if ($env:DOTNET_ROOT) { Join-Path $env:DOTNET_ROOT 'dotnet.exe' } else { Join-Path $env:ProgramFiles 'dotnet\dotnet.exe' }
 Push-Location -LiteralPath $root
 try {
-    # Keep prerelease installation metadata independent of the stable OneBox app.
-    & $dotnet tool run vpk -- pack --packId OneBox.RustPreview --packVersion "$version-rust.2" --packDir $stage --mainExe OneBox.exe --runtime win-x64 --framework net10-x64 --packAuthors OneT1er --packTitle 'OneBox Rust Preview' --icon "$package\OneBox.ico" --channel rust-preview --outputDir $dist --yes
+    # Preserve the existing OneBox installation and Velopack update channel.
+    & $dotnet tool run vpk -- pack --packId OneBox --packVersion $version --packDir $stage --mainExe OneBox.exe --runtime win-x64 --framework net10-x64-desktop --packAuthors OneT1er --packTitle OneBox --icon "$package\OneBox.ico" --channel win --outputDir $dist --yes
     if ($LASTEXITCODE) { throw 'Velopack packaging failed' }
 } finally { Pop-Location }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -65,6 +72,13 @@ foreach ($pattern in '*-full.nupkg','*-Portable.zip') {
         }
         if ($entries -match '\.(log|pdb)$|(^|/)(obj|target|artifacts)/') { throw "Unexpected build artifacts in $pattern" }
     } finally { $zip.Dispose() }
+}
+$feed = Get-Content -LiteralPath "$dist\releases.win.json" -Raw | ConvertFrom-Json
+$full = @($feed.Assets | Where-Object Type -eq 'Full')
+if ($full.Count -ne 1 -or $full[0].PackageId -cne 'OneBox' -or $full[0].Version -cne $version -or
+    $full[0].FileName -cne "OneBox-$version-full.nupkg" -or
+    $full[0].SHA256 -ne (Get-FileHash -LiteralPath "$dist\OneBox-$version-full.nupkg").Hash) {
+    throw "Invalid Velopack update feed for OneBox $version"
 }
 $assets = @(Get-ChildItem -LiteralPath $dist -File | Where-Object { $_.Extension -in '.zip','.exe','.nupkg' })
 if ($assets.Count -ne 3 -or !($assets.Name -like '*-Setup.exe')) { throw 'Expected the installer, portable archive and full package' }

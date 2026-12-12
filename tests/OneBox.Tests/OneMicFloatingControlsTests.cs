@@ -16,17 +16,17 @@ public class OneMicFloatingControlsTests
     private sealed class SectionPreferences : IDisposable
     {
         private readonly (string Key, object Value, RegistryValueKind Kind)[] _previous;
-        public SectionPreferences(bool powerCollapsed, bool audioCollapsed)
+        public SectionPreferences(params (string Key, bool Value)[] values)
         {
             using var registry = Registry.CurrentUser.CreateSubKey(@"Software\PowerAudioManager\App");
-            string[] keys = { "UI.PowerCollapsed", "UI.AudioCollapsed" };
+            var keys = values.Select(pair => pair.Key);
             _previous = keys.Select(key => (key,
                 registry.GetValue(key, null, RegistryValueOptions.DoNotExpandEnvironmentNames),
                 registry.GetValueNames().Contains(key, StringComparer.OrdinalIgnoreCase) ? registry.GetValueKind(key) : RegistryValueKind.Unknown)).ToArray();
             try
             {
-                registry.SetValue(keys[0], powerCollapsed ? "1" : "0", RegistryValueKind.String);
-                registry.SetValue(keys[1], audioCollapsed ? "1" : "0", RegistryValueKind.String);
+                foreach (var (key, value) in values)
+                    registry.SetValue(key, value ? "1" : "0", RegistryValueKind.String);
             }
             catch { Dispose(); throw; }
         }
@@ -71,6 +71,10 @@ public class OneMicFloatingControlsTests
             try
             {
                 app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                // The fixture exercises these three sections even when they are
+                // hidden in the developer's own OneBox installation.
+                using var modules = new SectionPreferences(
+                    ("UI.ShowOneMic", true), ("UI.ShowAudio", true), ("UI.ShowPower", true));
                 window = new TestMainWindow();
                 var type = typeof(MainWindow);
                 AssertOneMicRefreshControls(window, type);
@@ -125,7 +129,8 @@ public class OneMicFloatingControlsTests
                 for (int cycle = 0; cycle < sectionCases.Length; cycle++)
                 {
                     var sectionCase = sectionCases[cycle];
-                    using var preferences = new SectionPreferences(sectionCase.Power, sectionCase.Audio);
+                    using var preferences = new SectionPreferences(
+                        ("UI.PowerCollapsed", sectionCase.Power), ("UI.AudioCollapsed", sectionCase.Audio));
                     type.GetMethod("RebuildWindowUi", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
                     type.GetMethod("RefreshVisibleUi", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
                     PumpDispatcher(window.Dispatcher);

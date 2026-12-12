@@ -2,6 +2,7 @@ name: Build and release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -41,19 +42,40 @@ jobs:
           New-Item -ItemType Directory -Force artifacts/release | Out-Null
           $match.Groups['notes'].Value.Trim() | Set-Content artifacts/release/release-notes.md -Encoding utf8
 
-      - name: Run tests
+      - name: Set up Rust for Windows x64
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          if ($LASTEXITCODE) { throw 'Rust installation failed' }
+          rustup default stable
+          rustc -vV
+
+      - name: Check and test Rust
+        run: |
+          ./scripts/rust.ps1 fmt --check
+          if ($LASTEXITCODE) { throw 'Rust formatting failed' }
+          ./scripts/rust.ps1 clippy --locked --all-targets '--' '-Dwarnings'
+          if ($LASTEXITCODE) { throw 'Rust lint failed' }
+          ./scripts/rust.ps1 test --locked
+          if ($LASTEXITCODE) { throw 'Rust tests failed' }
+
+      - name: Run .NET compatibility tests
         run: |
           dotnet test tests/OneBox.Tests/OneBox.Tests.csproj -c Release --logger trx --results-directory artifacts/test-results
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 
       - name: Package and validate application
-        run: ./scripts/package.ps1 -Configuration Release -Runtime win-x64
+        run: |
+          dotnet tool restore
+          if ($LASTEXITCODE) { throw 'Velopack restore failed' }
+          ./scripts/package-rust.ps1 -OutputDirectory "$env:GITHUB_WORKSPACE/artifacts/packages/win-x64"
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
 
       - name: Prepare assets and checksums
         run: |
           $ErrorActionPreference = 'Stop'
-          $packages = @(Get-ChildItem artifacts/packages/win-x64 -File)
-          foreach ($name in @('OneBox-win-Setup.exe', 'OneBox-win-Portable.zip', 'releases.win.json', 'assets.win.json', 'RELEASES')) {
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          $packages = @(Get-ChildItem artifacts/packages/win-x64 -File | Where-Object Name -ne 'SHA256SUMS.txt')
+          foreach ($name in @('OneBox-win-Setup.exe', 'OneBox-win-Portable.zip', "OneBox-$version-full.nupkg", 'releases.win.json', 'assets.win.json', 'RELEASES')) {
             if ($name -notin $packages.Name) { throw "Missing release asset: $name" }
           }
           $packages | Copy-Item -Destination artifacts/release
