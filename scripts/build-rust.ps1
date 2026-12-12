@@ -31,7 +31,7 @@ if ((Get-FileHash -LiteralPath "$native\deep_filter_ladspa.dll").Hash -ne 'F97E3
 }
 $dest = Join-Path $out 'AudioStudio\Native'
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-foreach ($file in 'deep_filter_ladspa.dll','DeepFilterNet.LICENSE.txt','NOTICE.md') {
+foreach ($file in 'deep_filter_ladspa.dll','DeepFilterNet.LICENSE.txt','RNNoise.LICENSE.txt','RNNoise.NET.LICENSE.txt','NOTICE.md') {
     Copy-Item -LiteralPath "$native\$file" -Destination $dest -Force
 }
 $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }

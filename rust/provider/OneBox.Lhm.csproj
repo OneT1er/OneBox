@@ -8,5 +8,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LibreHardwareMonitorLib" />
+    <!-- Restore native audio assets for the Rust executable without linking
+         managed audio wrappers into the hardware provider. -->
+    <PackageDownload Include="Microsoft.ML.OnnxRuntime" Version="[1.23.2]" />
+    <PackageDownload Include="YellowDogMan.RRNoise.NET" Version="[0.1.9]" />
   </ItemGroup>
 </Project>

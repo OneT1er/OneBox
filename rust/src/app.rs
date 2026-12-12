@@ -43,6 +43,7 @@ enum Event {
 }
 enum Command {
     Studio,
+    CheckUpdate,
     Settings(usize),
     Startup,
     Hidden,
@@ -76,6 +77,7 @@ enum Drag {
 }
 
 pub struct App {
+    updates: crate::updates::Updates,
     shooting: Arc<AtomicBool>,
     watch: Option<screenshot::Watch>,
     toast: Option<HWND>,
@@ -140,6 +142,7 @@ impl App {
             });
         }
         Self {
+            updates: Default::default(),
             shooting: Arc::default(),
             watch: None,
             toast: None,
@@ -179,6 +182,7 @@ impl App {
 
     pub fn init(&mut self) -> Result<()> {
         if self.smoke.is_none() {
+            self.updates.start(false);
             if let Some(studio) = &self.view.studio {
                 studio.borrow_mut().initialize();
             }
@@ -518,6 +522,15 @@ impl App {
         }
         let now = Instant::now();
         let mut redraw = self.panel.tick(now);
+        let mut progress = None;
+        if self.updates.poll(self.hwnd, |v| progress = Some(v)) {
+            self.exit(0);
+            return;
+        }
+        if let Some(text) = progress {
+            self.note(text);
+            redraw = true;
+        }
         if self.smoke.is_none()
             && let Some(studio) = self.view.studio.clone()
             && let Ok(mut control) = studio.try_borrow_mut()
@@ -884,6 +897,7 @@ impl App {
                     menu.item("选择清理项目…", false, Command::Options)?;
                 }
                 menu.item("设置…", false, Command::Settings(0))?;
+                menu.item("检查更新…", false, Command::CheckUpdate)?;
                 menu.item("刷新状态", false, Command::Refresh)?;
                 menu.separator()?;
                 menu.item("退出 OneBox", false, Command::Exit)?;
@@ -926,6 +940,10 @@ impl App {
                 crate::settings::open(self.hwnd, tab, move |keys| {
                     let _ = sender.send(Event::Applied(keys));
                 })?;
+            }
+            Command::CheckUpdate => {
+                self.updates.start(true);
+                self.note("正在检查更新…");
             }
             Command::Startup => prefs::startup(!prefs::starts())?,
             Command::DeviceShortcut(name) => {
@@ -992,6 +1010,7 @@ impl App {
                 _ => self.note("剪贴板中没有图片"),
             },
             Command::Show => self.show(),
+            Command::Exit if self.updates.applying => self.note("正在应用更新，请稍候"),
             Command::Exit => self.exit(0),
             Command::Toggle => self.panel.toggle(),
             Command::Lock => {
@@ -1312,6 +1331,7 @@ impl App {
             }
             WM_HOTKEY if self.keys.registered(wp.0 as i32, lp) => self.hotkey(wp.0 as i32)?,
             SHOW_MESSAGE => self.show(),
+            crate::settings::UPDATE_MESSAGE => self.command(Command::CheckUpdate)?,
             TRAY_MESSAGE => match lp.0 as u32 {
                 WM_LBUTTONUP => self.show(),
                 WM_MBUTTONUP if self.view.mem => self.clean(false),

@@ -84,11 +84,17 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
     let mut res = vec![];
+    let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+    let mut payload = vec![];
     record(&mut res, 0, 0, &[]);
     let mut group = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     for (index, width) in sizes.into_iter().enumerate() {
         let id = index as u16 + 1;
         let data = icon(width);
+        ico.extend([width as u8, width as u8, 0, 0, 1, 0, 32, 0]);
+        ico.extend((data.len() as u32).to_le_bytes());
+        ico.extend(((6 + 16 * sizes.len() + payload.len()) as u32).to_le_bytes());
+        payload.extend_from_slice(&data);
         record(&mut res, 3, id, &data);
         group.extend([width as u8, width as u8, 0, 0, 1, 0, 32, 0]);
         group.extend((data.len() as u32).to_le_bytes());
@@ -96,6 +102,8 @@ fn main() {
     }
     record(&mut res, 14, 1, &group);
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("OneBox.res");
+    ico.extend(payload);
+    fs::write(path.with_extension("ico"), ico).unwrap();
     fs::write(&path, res).unwrap();
     println!("cargo:rustc-link-arg-bin=OneBox={}", path.display());
 }

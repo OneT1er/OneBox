@@ -23,6 +23,7 @@ mod timestamp;
 mod toast;
 mod translate;
 mod translated_image;
+mod updates;
 use onebox::wire;
 
 mod app;
@@ -138,8 +139,15 @@ fn main() {
         });
         std::process::exit(i32::from(code));
     }
+    if matches!(args.as_slice(),[flag] if flag=="--prepare-update"||flag=="--resume-after-update") {
+        std::process::exit(updates::helper(args[0] == "--resume-after-update"));
+    }
+    if !matches!(args.as_slice(),[flag,_] if flag=="--smoke"||flag=="--smoke-service") {
+        updates::startup();
+    }
     let smoke = match args.as_slice() {
         [] => None,
+        [flag] if flag == "--software-only" || flag == "--renderer-default" => None,
         [flag, dir] if flag == "--smoke" || flag == "--smoke-service" => Some(PathBuf::from(dir)),
         _ => std::process::exit(2),
     };
@@ -162,6 +170,9 @@ fn main() {
             Some(m)
         };
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        if args.is_empty() {
+            updates::repair();
+        }
         let result = run(smoke, !diagnostic || args[0] == "--smoke-service");
         CoUninitialize();
         if let Some(m) = mutex {

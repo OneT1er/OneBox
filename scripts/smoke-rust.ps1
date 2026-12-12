@@ -1,11 +1,12 @@
-param([ValidateSet('debug','release')][string]$Configuration='release', [switch]$WithService, [switch]$Measure)
+param([ValidateSet('debug','release')][string]$Configuration='release', [switch]$WithService, [switch]$Measure, [string]$Executable)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'artifacts\rust-target' }
-$exe = Join-Path $target "$Configuration\OneBox.exe"
+$exe = if ($Executable) { (Get-Item -LiteralPath $Executable).FullName } else { Join-Path $target "$Configuration\OneBox.exe" }
 $dir = Join-Path $root ('artifacts\rust-smoke\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 $start = [Diagnostics.ProcessStartInfo]::new($exe)
+$start.WorkingDirectory = Split-Path -Parent $exe
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $mode = if ($WithService) { '--smoke-service' } else { '--smoke' }

@@ -1,0 +1,70 @@
+[CmdletBinding()]
+param([switch]$Offline, [switch]$SkipBuild)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'artifacts\rust-target' }
+$build = Join-Path $target 'release'
+$version = ([xml](Get-Content -Raw -LiteralPath "$root\Directory.Build.props")).Project.PropertyGroup.Version
+if (![regex]::IsMatch((Get-Content -Raw -LiteralPath "$root\rust\Cargo.toml"), ('(?m)^version = "' + [regex]::Escape($version) + '"'))) {
+    throw "Version mismatch with Directory.Build.props"
+}
+if (!$SkipBuild) { & "$PSScriptRoot\build-rust.ps1" -Offline:$Offline }
+$package = Join-Path $root ('artifacts\rust-packages\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$stage = Join-Path $package 'stage'
+$dist = Join-Path $package 'output'
+$ico = Get-ChildItem -LiteralPath "$build\build" -Recurse -Filter 'OneBox.ico' -File |
+    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+if (!$ico) { throw 'Missing application icon' }
+$executables = @('OneBox.exe','OneBox.Hardware.exe','OneBox.Service.exe')
+$required = $executables + @(
+    'AudioStudio/Native/deep_filter_ladspa.dll', 'AudioStudio/Native/onnxruntime.dll',
+    'AudioStudio/Native/rnnoise.dll', 'AudioStudio/Models/gtcrn_simple.onnx',
+    'AudioStudio/Native/RNNoise.LICENSE.txt','AudioStudio/Native/RNNoise.NET.LICENSE.txt',
+    'AudioStudio/Native/DeepFilterNet.LICENSE.txt','AudioStudio/Native/OnnxRuntime.LICENSE.txt',
+    'provider/OneBox.Lhm.dll','provider/OneBox.Lhm.deps.json','provider/OneBox.Lhm.runtimeconfig.json',
+    'provider/nethost.dll','provider/LibreHardwareMonitorLib.dll',
+    'provider/BlackSharp.Core.dll','provider/DiskInfoToolkit.dll','provider/HidSharp.dll',
+    'provider/libMonoPosixHelper.dll','provider/Mono.Posix.NETStandard.dll','provider/MonoPosixHelper.dll',
+    'provider/RAMSPDToolkit-NDD.dll','provider/System.CodeDom.dll','provider/System.IO.Ports.dll','provider/System.Management.dll',
+    'AudioStudio/Models/GTCRN-ONNX-Sample.LICENSE.txt','AudioStudio/Models/GTCRN.LICENSE.txt',
+    'AudioStudio/Models/NOTICE.md','AudioStudio/Native/NOTICE.md','AudioStudio/Native/OnnxRuntime.ThirdPartyNotices.txt'
+)
+New-Item -ItemType Directory -Path $stage,$dist | Out-Null
+foreach ($file in $required) {
+    $dest = Join-Path $stage $file
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+    Copy-Item -LiteralPath "$build\$file" -Destination $dest
+}
+Copy-Item -LiteralPath $ico.FullName -Destination "$package\OneBox.ico"
+foreach ($item in $required) {
+    if (!(Test-Path -LiteralPath "$stage\$item" -PathType Leaf)) { throw "Package missing $item" }
+}
+foreach ($exe in 'OneBox.Hardware.exe','OneBox.Service.exe') {
+    & "$stage\$exe" --startup-probe
+    if ($LASTEXITCODE) { throw "Startup failure in $exe" }
+}
+$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+Push-Location -LiteralPath $root
+try {
+    # Keep prerelease installation metadata independent of the stable OneBox app.
+    & $dotnet tool run vpk -- pack --packId OneBox.RustPreview --packVersion "$version-rust.1" --packDir $stage --mainExe OneBox.exe --runtime win-x64 --framework net10-x64 --packAuthors OneT1er --packTitle 'OneBox Rust Preview' --icon "$package\OneBox.ico" --channel rust-preview --outputDir $dist --yes
+    if ($LASTEXITCODE) { throw 'Velopack packaging failed' }
+} finally { Pop-Location }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+foreach ($pattern in '*-full.nupkg','*-Portable.zip') {
+    $paths = @(Get-ChildItem -LiteralPath $dist -File -Filter $pattern)
+    if ($paths.Count -ne 1) { throw "Expected one $pattern" }
+    $zip = [IO.Compression.ZipFile]::OpenRead($paths[0].FullName)
+    try {
+        $entries = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\','/') })
+        $main = @($entries | Where-Object { $_ -match '(^|/)OneBox\.exe$' } | Sort-Object Length -Descending)[0]
+        if (!$main) { throw 'Packaged executable missing' }
+        $prefix = $main.Substring(0,$main.Length - 'OneBox.exe'.Length)
+        foreach ($name in $required) {
+            if ($entries -notcontains ($prefix + $name)) { throw "$pattern missing $name" }
+        }
+        if ($entries -match '\.(log|pdb)$|(^|/)(obj|target|artifacts)/') { throw "Unexpected build artifacts in $pattern" }
+    } finally { $zip.Dispose() }
+}
+Get-ChildItem -LiteralPath $dist -File | Select-Object Name,Length
+Write-Output $dist

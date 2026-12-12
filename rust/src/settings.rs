@@ -34,10 +34,12 @@ const SOFT: u32 = 0xa9a6c4;
 const CARD: u32 = 0x211e2c;
 const PRIMARY: u32 = 0x8e8cd8;
 const STUDIO: &str = "AudioStudio.Settings";
+pub const UPDATE_MESSAGE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 14;
 const METRICS: &str = "Monitor.Metrics";
 
 #[derive(Clone, Copy)]
 enum Kind {
+    CheckUpdate,
     ReadOnly,
     Caption,
     Toggle,
@@ -229,6 +231,7 @@ fn page(index: usize) -> Vec<Row> {
                 concat!("v", env!("CARGO_PKG_VERSION"), " · Rust 开发版"),
             ),
             Row::new("作者", "", ReadOnly, "OneT1er"),
+            Row::new("软件更新", "", CheckUpdate, "检查更新"),
             Row::new(
                 "项目主页",
                 "",
@@ -252,6 +255,7 @@ fn page(index: usize) -> Vec<Row> {
 }
 
 struct Settings {
+    owner: HWND,
     tab: usize,
     rows: Vec<Row>,
     current: BTreeMap<String, String>,
@@ -320,6 +324,7 @@ impl Settings {
             snapshot: None,
             loading: false,
             saved: Box::new(saved),
+            owner: HWND::default(),
         };
         s.switch(tab);
         s
@@ -593,6 +598,16 @@ impl Settings {
             Add => return self.add(hwnd),
             Metric(i) => return self.edit_metric(hwnd, i),
             Link(url) => return desktop::open(url),
+            CheckUpdate => {
+                return unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(self.owner),
+                        UPDATE_MESSAGE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
             ReadOnly | Caption => None,
         };
         if let Some(v) = value {
@@ -792,7 +807,7 @@ impl Content for Settings {
                             rect(351., top, 178., 44.),
                             Label,
                             Right,
-                            if matches!(row.kind, Link(_)) {
+                            if matches!(row.kind, Link(_) | CheckUpdate) {
                                 0xaaa8ff
                             } else {
                                 SOFT
@@ -816,7 +831,9 @@ impl Content for Settings {
     }
 }
 pub fn open(owner: HWND, tab: usize, save: impl Fn(Vec<String>) + 'static) -> Result<()> {
-    windows_ui::open(owner, "OneBox 设置", 560., 700., Settings::new(tab, save))?;
+    let mut settings = Settings::new(tab, save);
+    settings.owner = owner;
+    windows_ui::open(owner, "OneBox 设置", 560., 700., settings)?;
     Ok(())
 }
 pub fn preview(dir: &std::path::Path) -> Result<()> {
