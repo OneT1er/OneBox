@@ -243,6 +243,21 @@ pub fn matches(key: &str, other: &str) -> bool {
         _ => false,
     })
 }
+pub fn resolve<'a>(key: &str, snapshot: &'a Snapshot) -> Option<&'a crate::wire::Metric> {
+    if let Some(exact) = snapshot.metrics.iter().find(|m| matches(key, &m.key)) {
+        return Some(exact);
+    }
+    // DIMM model names may change after a reboot. Only rebind an unambiguous sensor.
+    let mut parts = key.split('|');
+    let kind = parts.next()?;
+    let name = parts.nth(1)?;
+    let mut candidates = snapshot.metrics.iter().filter(|m| {
+        let mut f = m.key.split('|');
+        f.next().is_some_and(|v| v.eq_ignore_ascii_case(kind)) && f.nth(1) == Some(name)
+    });
+    let found = candidates.next()?;
+    candidates.next().is_none().then_some(found)
+}
 impl History {
     pub fn reload_metrics(&mut self) {
         self.selected = prefs::get("Monitor.Metrics")
@@ -325,18 +340,22 @@ impl History {
     }
     pub fn record(&self, snapshot: &Snapshot) {
         let mut items = Vec::new();
-        for m in &snapshot.metrics {
+        let configured = self
+            .selected
+            .iter()
+            .filter_map(|key| resolve(key, snapshot).map(|m| (key, m)));
+        let defaults = snapshot
+            .metrics
+            .iter()
+            .filter(|_| self.selected.is_empty())
+            .map(|m| (&m.key, m));
+        for (key, m) in configured.chain(defaults) {
             let Some(value) = m.value.filter(|v| v.is_finite()) else {
                 continue;
             };
             if m.key.is_empty() || !matches!(m.unit.as_str(), "°C" | "℃" | "RPM") {
                 continue;
             }
-            let key = self
-                .selected
-                .iter()
-                .find(|s| matches(s, &m.key))
-                .unwrap_or(&m.key);
             let mut fields = key.split('|').skip(3);
             let name = fields.next().filter(|v| !v.is_empty()).unwrap_or(&m.name);
             let icon = fields.next().or(m.icon.as_deref()).unwrap_or("def");

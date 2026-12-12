@@ -6,7 +6,8 @@ use crate::{
     prefs,
     wire::Snapshot,
 };
-use std::{collections::VecDeque, time::Instant};
+use std::time::Instant;
+mod monitor;
 
 const BG: u32 = 0x17151f;
 const CARD: u32 = 0x211e2c;
@@ -15,9 +16,7 @@ const HOVER: u32 = 0x322e44;
 const BORDER: u32 = 0x2e2a3e;
 const TEXT: u32 = 0xf2f1fa;
 const SOFT: u32 = 0xa9a6c4;
-const ACCENT: u32 = 0xaaa9ff;
 const PRIMARY: u32 = 0x8e8cd8;
-const MINT: u32 = 0x70d9c4;
 const WARN: u32 = 0xffac76;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +31,7 @@ pub enum Action {
     Mute,
     Clean,
     Monitor,
+    MoreMetrics,
     OneMic,
     Studio(crate::studio::control::Button),
     Clipboard,
@@ -76,10 +76,9 @@ pub struct View {
     pub memory: Option<Memory>,
     pub cache: Option<u64>,
     pub snapshot: Option<Snapshot>,
-    pub history: VecDeque<(Instant, Option<f32>, Option<f32>)>,
+    monitor: monitor::Monitor,
     pub status: Option<(Instant, String)>,
     pub hover: Option<Action>,
-    pub warn: i32,
 }
 
 impl View {
@@ -109,7 +108,7 @@ impl View {
             audio: prefs::module("Audio"),
             mem: prefs::module("Mem"),
             launcher: prefs::module("Launcher").then(crate::launcher::Launcher::load),
-            warn: prefs::number("Temp.WarnC").unwrap_or(80),
+            monitor: monitor::Monitor::load(),
             ..Self::default()
         }
     }
@@ -137,7 +136,11 @@ impl View {
         HEADER
             + 2.
             + if self.temp {
-                if self.metrics_closed { 48. } else { 82. }
+                if self.metrics_closed {
+                    48.
+                } else {
+                    self.monitor.height() + 8.
+                }
             } else {
                 0.
             }
@@ -163,16 +166,18 @@ impl View {
     }
 
     pub fn update(&mut self, snapshot: Option<Snapshot>) {
-        let now = Instant::now();
         self.snapshot = snapshot.filter(|s| s.ready);
-        let (cpu, gpu) = self.readings();
-        self.history.push_back((now, cpu, gpu));
-        while self
-            .history
-            .front()
-            .is_some_and(|s| now.duration_since(s.0).as_secs() > 90)
-        {
-            self.history.pop_front();
+        self.monitor.update(self.snapshot.as_ref());
+    }
+    pub fn toggle_more(&mut self) {
+        self.monitor.more = !self.monitor.more;
+    }
+    pub fn keep_monitor(&mut self, old: &mut Self, reload: bool) {
+        self.snapshot = old.snapshot.take();
+        if reload {
+            self.monitor.update(self.snapshot.as_ref());
+        } else {
+            std::mem::swap(&mut self.monitor, &mut old.monitor);
         }
     }
     fn readings(&self) -> (Option<f32>, Option<f32>) {
@@ -264,62 +269,8 @@ impl View {
             ));
             y += 48.;
         } else if self.temp {
-            let card = rect(9., y, 262., 74.);
-            c.fill(
-                card,
-                10.,
-                if self.hover == Some(Action::Monitor) {
-                    0x2d2c3e
-                } else {
-                    CARD
-                },
-            );
-            hits.push(Hit(card, Action::Monitor));
-            c.line((140., y + 13.), (140., y + 61.), 1., 0x3b3950);
-            for (x, label, reading, tint) in [(20., "CPU", cpu, ACCENT), (152., "GPU", gpu, MINT)] {
-                c.text(label, rect(x, y + 6., 40., 22.), Heading, Left, tint);
-                c.text(
-                    &temp(reading),
-                    rect(x + 44., y + 4., 64., 26.),
-                    Number,
-                    Right,
-                    if reading.is_some_and(|v| v >= self.warn as f32) {
-                        WARN
-                    } else {
-                        TEXT
-                    },
-                );
-                let mut prev = None;
-                if let Some(last) = self.history.back() {
-                    for &(time, cv, gv) in &self.history {
-                        let value = if label == "CPU" { cv } else { gv };
-                        let Some(v) = value else {
-                            prev = None;
-                            continue;
-                        };
-                        let point = (
-                            x + 108. - last.0.duration_since(time).as_secs_f32() * 1.2,
-                            y + 65. - v.clamp(0., 100.) * 0.32,
-                        );
-                        if let Some((then, start)) = prev
-                            && time.duration_since(then).as_secs_f32() <= 5.
-                        {
-                            c.line(start, point, 1.5, tint);
-                        }
-                        prev = Some((time, point));
-                    }
-                }
-                if reading.is_none() {
-                    c.text(
-                        "暂未收到读数",
-                        rect(x, y + 32., 110., 25.),
-                        Small,
-                        Left,
-                        SOFT,
-                    );
-                }
-            }
-            y += 82.;
+            self.monitor.draw(c, y, self.hover, &mut hits);
+            y += self.monitor.height() + 8.;
         }
         if self.power {
             let h = self.power_height();

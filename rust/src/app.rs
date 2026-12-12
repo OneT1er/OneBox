@@ -453,8 +453,14 @@ impl App {
         if self.view.temp != next.temp {
             self.history = crate::history::History::new(next.temp);
         } else {
-            next.snapshot = self.view.snapshot.take();
-            next.history = std::mem::take(&mut self.view.history);
+            next.keep_monitor(
+                &mut self.view,
+                changed("Monitor.Metrics")
+                    || changed("Metrics.Pinned")
+                    || changed("Temp.WarnC")
+                    || changed("Temp.CriticalC")
+                    || changed("Temp.IntervalMs"),
+            );
             if changed("Monitor.Metrics") {
                 self.history.reload_metrics();
             }
@@ -710,6 +716,11 @@ impl App {
         canvas.begin(size, self.scale)?;
         self.view.draw(&canvas, &self.panel);
         canvas.finish_bmp(&dir.join("sections.bmp"))?;
+        self.view.toggle_more();
+        canvas.begin(self.dimensions(), self.scale)?;
+        self.view.draw(&canvas, &self.panel);
+        canvas.finish_bmp(&dir.join("metrics.bmp"))?;
+        self.view.toggle_more();
         let saved = self
             .view
             .studio
@@ -1139,6 +1150,7 @@ impl App {
                 self.view.audio_closed = !self.view.audio_closed;
                 prefs::set("UI.AudioCollapsed", self.view.audio_closed as u8)?;
             }
+            Action::MoreMetrics => self.view.toggle_more(),
             Action::Monitor => {
                 self.view.metrics_closed = !self.view.metrics_closed;
                 prefs::set("UI.MetricsCollapsed", self.view.metrics_closed as u8)?;
@@ -1295,7 +1307,7 @@ impl App {
                 Some(Action::Translate) => self.menu(Action::Translate)?,
                 Some(Action::Plan(_) | Action::Power) => self.menu(Action::Power)?,
                 Some(a @ (Action::Device(_) | Action::Output)) => self.menu(a)?,
-                Some(Action::Monitor) => self.menu(Action::Monitor)?,
+                Some(Action::Monitor | Action::MoreMetrics) => self.menu(Action::Monitor)?,
                 Some(Action::Slot(i)) => {
                     if let Some(launcher) = &mut self.view.launcher {
                         launcher.menu(self.hwnd, i)?;

@@ -370,11 +370,19 @@ impl Settings {
             });
         }
         if tab == 6 {
-            for key in [METRICS, "Metrics.Pinned"] {
-                self.current
-                    .entry(key.into())
-                    .or_insert_with(|| prefs::get(key).unwrap_or_default());
-            }
+            self.current
+                .entry(METRICS.into())
+                .or_insert_with(|| prefs::get(METRICS).unwrap_or_default());
+            let defaults = self
+                .read(METRICS)
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(",");
+            self.current
+                .entry("Metrics.Pinned".into())
+                .or_insert_with(|| prefs::get("Metrics.Pinned").unwrap_or(defaults));
             self.sync_rows();
             if self.catalog.is_none() && self.snapshot.is_none() {
                 let (tx, rx) = mpsc::channel();
