@@ -1,0 +1,152 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod audio;
+mod drawing;
+mod input;
+mod launcher;
+mod machine;
+mod panel;
+mod prefs;
+mod service;
+mod wire;
+
+mod app;
+mod denoise;
+mod desktop;
+mod view;
+
+use app::App;
+use std::{cell::RefCell, path::PathBuf};
+use windows::{
+    Win32::{
+        Foundation::*,
+        System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::{Error, HSTRING, PCWSTR, Result, w},
+};
+
+thread_local! {static WINDOW:RefCell<Option<App>>=const {RefCell::new(None)};}
+const CLASS: PCWSTR = w!("OneBox.NativePanel");
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Win32 can synchronously re-enter this callback while a menu is open or
+    // a layered window is resizing. Do not alias the active mutable state.
+    let response = WINDOW.with(|cell| {
+        let mut state = cell.try_borrow_mut().ok()?;
+        let app = state.as_mut()?;
+        match app.dispatch(msg, wp, lp) {
+            Ok(result) => result,
+            Err(e) => {
+                app.error(e);
+                Some(LRESULT(0))
+            }
+        }
+    });
+    response.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            lpszClassName: CLASS,
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(Error::from_thread());
+        }
+        let mut style = WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+        if smoke.is_some() {
+            style |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        }
+        let hwnd = CreateWindowExW(
+            style,
+            CLASS,
+            w!("OneBox"),
+            WS_POPUP,
+            0,
+            0,
+            280,
+            40,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        let mut app = App::new(hwnd, smoke, with_service);
+        app.init()?;
+        WINDOW.with(|cell| cell.replace(Some(app)));
+        let mut msg = MSG::default();
+        let result = loop {
+            match GetMessageW(&mut msg, None, 0, 0).0 {
+                -1 => break Err(Error::from_thread()),
+                0 => break Ok(msg.wParam.0 as i32),
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        };
+        WINDOW.with(|cell| cell.take());
+        let _ = DestroyWindow(hwnd);
+        result
+    }
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [flag] if flag == "--audio-denoise-worker") {
+        let code = denoise::worker().unwrap_or_else(|err| {
+            eprintln!("{err}");
+            1
+        });
+        std::process::exit(i32::from(code));
+    }
+    let smoke = match args.as_slice() {
+        [] => None,
+        [flag, dir] if flag == "--smoke" || flag == "--smoke-service" => Some(PathBuf::from(dir)),
+        _ => std::process::exit(2),
+    };
+    let diagnostic = smoke.is_some();
+    let result: Result<i32> = (|| unsafe {
+        let mutex = if diagnostic {
+            None
+        } else {
+            let m = CreateMutexW(None, false, w!("Local\\OneBox-Native-SingleInstance"))?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                if let Ok(window) = FindWindowW(CLASS, None) {
+                    let _ = PostMessageW(Some(window), desktop::SHOW_MESSAGE, WPARAM(0), LPARAM(0));
+                }
+                let _ = CloseHandle(m);
+                return Ok(0);
+            }
+            Some(m)
+        };
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let result = run(smoke, !diagnostic || args[0] == "--smoke-service");
+        CoUninitialize();
+        if let Some(m) = mutex {
+            let _ = CloseHandle(m);
+        }
+        result
+    })();
+    let code = result.unwrap_or_else(|e| {
+        if !diagnostic {
+            unsafe {
+                MessageBoxW(
+                    None,
+                    &HSTRING::from(e.to_string()),
+                    w!("OneBox"),
+                    MB_ICONERROR,
+                );
+            }
+        }
+        eprintln!("{e}");
+        1
+    });
+    std::process::exit(code)
+}

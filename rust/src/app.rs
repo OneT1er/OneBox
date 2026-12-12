@@ -1,0 +1,877 @@
+use crate::{
+    audio,
+    desktop::*,
+    drawing::Canvas,
+    machine,
+    panel::{self, Panel},
+    prefs, service,
+    view::{self, Action, Hit, View},
+    wire::Snapshot,
+};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{
+            Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{GUID, HSTRING, Result, w},
+};
+
+enum Event {
+    Plans(Vec<machine::Plan>),
+    Power(bool),
+    Cache(Option<u64>),
+    Clean(std::io::Result<u64>),
+}
+enum Command {
+    Show,
+    Exit,
+    Lock,
+    Top,
+    Auto,
+    ExpandManual,
+    Toggle,
+    Clean,
+    CleanOption(usize),
+    Options,
+    PowerOptions,
+    SoundOptions,
+    Plan(GUID),
+    Device(String),
+    Refresh,
+}
+enum Drag {
+    Window(i32, i32),
+    Volume,
+}
+
+pub struct App {
+    hwnd: HWND,
+    panel: Panel,
+    view: View,
+    canvas: Option<Canvas>,
+    hits: Vec<Hit>,
+    audio: Option<audio::Audio>,
+    tray: Option<Tray>,
+    keys: Hotkeys,
+    sensors: Option<Receiver<Option<Snapshot>>>,
+    sender: Sender<Event>,
+    events: Receiver<Event>,
+    drag: Option<Drag>,
+    inside: bool,
+    visible: bool,
+    scale: f32,
+    user_scale: Option<f32>,
+    last_refresh: Instant,
+    last_slow: Instant,
+    last_cache: Instant,
+    last_clean: Instant,
+    cleaning: bool,
+    cache_pending: bool,
+    plans_pending: bool,
+    smoke: Option<PathBuf>,
+    start: Instant,
+    smoke_step: u8,
+}
+
+impl App {
+    pub fn new(hwnd: HWND, smoke: Option<PathBuf>, with_service: bool) -> Self {
+        let mut panel = Panel::default();
+        panel.topmost = prefs::enabled("Topmost", false) && smoke.is_none();
+        panel.locked = prefs::enabled("LockPosition", false);
+        panel.auto = prefs::enabled("AutoCollapse", true);
+        panel.delay = Duration::from_secs(
+            prefs::number::<u64>("AutoCollapseDelay")
+                .unwrap_or(8)
+                .min(86400),
+        );
+        panel.expand_manual = prefs::enabled("AutoExpandAfterManual", false);
+        let (sender, events) = mpsc::channel();
+        let now = Instant::now();
+        let view = View::load();
+        let audio = if view.audio {
+            audio::Audio::new().ok()
+        } else {
+            None
+        };
+        let sensors = (view.temp && with_service).then(service::monitor);
+        if view.mem && with_service {
+            let tx = sender.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Event::Cache(service::cache().ok()));
+            });
+        }
+        Self {
+            hwnd,
+            panel,
+            view,
+            canvas: None,
+            hits: vec![],
+            audio,
+            tray: None,
+            keys: Hotkeys::default(),
+            sensors,
+            sender,
+            events,
+            drag: None,
+            inside: false,
+            visible: true,
+            scale: 1.,
+            user_scale: prefs::number("WindowScale.Factor"),
+            last_refresh: now,
+            last_slow: now,
+            last_cache: now,
+            last_clean: now,
+            cleaning: false,
+            cache_pending: false,
+            plans_pending: false,
+            smoke,
+            start: now,
+            smoke_step: 0,
+        }
+    }
+
+    pub fn init(&mut self) -> Result<()> {
+        if self.smoke.is_none() {
+            self.tray = Tray::new(self.hwnd).ok();
+            if self.view.launcher.is_some() {
+                unsafe {
+                    windows::Win32::UI::Shell::DragAcceptFiles(self.hwnd, true);
+                }
+            }
+        }
+        self.refresh_slow();
+        self.refresh_readings();
+        self.position(true)?;
+        self.topmost()?;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            if SetTimer(Some(self.hwnd), 1, 200, None) == 0 {
+                return Err(windows::core::Error::from_thread());
+            }
+        }
+        if self.smoke.is_none() {
+            self.panel.leave(Instant::now());
+            unsafe {
+                SetTimer(Some(self.hwnd), 2, 60000, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn dimensions(&mut self) -> SIZE {
+        let monitor = monitor(self.hwnd).rcMonitor;
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        self.scale = panel::scale(
+            dpi,
+            monitor.right - monitor.left,
+            monitor.bottom - monitor.top,
+            self.user_scale,
+        );
+        SIZE {
+            cx: (panel::WIDTH * self.scale).round() as i32,
+            cy: (self.view.height(&self.panel) * self.scale).round() as i32,
+        }
+    }
+
+    fn position(&mut self, initial: bool) -> Result<()> {
+        let size = self.dimensions();
+        let mut point = POINT::default();
+        let wa = monitor(self.hwnd).rcWork;
+        let current = bounds(self.hwnd);
+        let ratio = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.;
+        let saved = prefs::number::<f32>("Left")
+            .zip(prefs::number::<f32>("Top"))
+            .filter(|(x, y)| x.is_finite() && y.is_finite() && x.abs() < 1e6 && y.abs() < 1e6);
+        if initial
+            && self.smoke.is_none()
+            && let Some((left, top)) = saved
+        {
+            point.x = (left * ratio).round() as i32;
+            point.y = (top * ratio).round() as i32;
+        } else if initial {
+            point.x = wa.right - size.cx - 24;
+            point.y = wa.bottom - size.cy - 24;
+        } else {
+            point.x = current.left;
+            point.y = current.top;
+        }
+        let target = RECT {
+            left: point.x,
+            top: point.y,
+            right: point.x + size.cx,
+            bottom: point.y + size.cy,
+        };
+        if unsafe { MonitorFromRect(&target, MONITOR_DEFAULTTONULL) }.is_invalid() {
+            point = POINT {
+                x: wa.right - size.cx - 24,
+                y: wa.bottom - size.cy - 24,
+            };
+        }
+        self.paint_at(point, size)
+    }
+    fn paint_at(&mut self, point: POINT, size: SIZE) -> Result<()> {
+        if self.canvas.is_none() {
+            self.canvas = Some(Canvas::new(size)?);
+        }
+        let canvas = self.canvas.as_mut().unwrap();
+        if self.panel.expanded()
+            && let Some(launcher) = &self.view.launcher
+        {
+            canvas.sync_icons(&launcher.paths);
+        }
+        canvas.begin(size, self.scale)?;
+        self.hits = self.view.draw(canvas, &self.panel);
+        canvas.present(self.hwnd, point)
+    }
+    fn repaint(&mut self) {
+        if !self.visible {
+            return;
+        }
+        let size = self.dimensions();
+        let old = bounds(self.hwnd);
+        let work = monitor(self.hwnd).rcWork;
+        let top = if old.bottom - old.top == size.cy {
+            old.top
+        } else {
+            panel::anchored_top(old.bottom, size.cy, work.top, work.bottom)
+        };
+        let point = POINT {
+            x: old.left,
+            y: top,
+        };
+        if self.paint_at(point, size).is_err() {
+            self.canvas = None;
+            let _ = self.paint_at(point, size);
+        }
+    }
+    fn save_position(&self) {
+        if self.smoke.is_some() {
+            return;
+        }
+        let r = bounds(self.hwnd);
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f64;
+        let _ = prefs::set("Left", r.left as f64 * 96. / dpi);
+        let _ = prefs::set("Top", r.top as f64 * 96. / dpi);
+    }
+    fn topmost(&self) -> Result<()> {
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(if self.panel.topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                }),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        }
+    }
+    fn note(&mut self, message: impl Into<String>) {
+        self.view.status = Some((Instant::now(), message.into()));
+    }
+    fn refresh_slow(&mut self) {
+        if self.view.power && !self.plans_pending {
+            self.plans_pending = true;
+            let tx = self.sender.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Event::Plans(machine::plans().unwrap_or_default()));
+            });
+        }
+        if self.view.audio {
+            if self.audio.is_none() {
+                self.audio = audio::Audio::new().ok();
+            }
+            if let Some(audio) = &mut self.audio {
+                self.view.devices = audio.refresh().unwrap_or_default();
+            }
+        }
+        if self.smoke.is_none() && !self.keys.refresh(self.hwnd, &self.view.devices) {
+            self.note("部分热键已被占用");
+        }
+        self.last_slow = Instant::now();
+    }
+    fn refresh_readings(&mut self) {
+        if self.view.mem {
+            self.view.memory = machine::memory().ok();
+        }
+        if self.view.audio {
+            self.view.volume = self.audio.as_ref().and_then(audio::Audio::volume);
+        }
+        self.last_refresh = Instant::now();
+    }
+    fn auto_clean(&mut self) {
+        if !self.view.mem || self.smoke.is_some() || !prefs::enabled("AutoCleanEnabled", false) {
+            return;
+        }
+        let minutes = prefs::number::<f64>("AutoCleanMinutes")
+            .filter(|n| *n > 0.)
+            .unwrap_or(30.);
+        let threshold = prefs::number::<f64>("AutoCleanThreshold")
+            .filter(|n| *n > 0.)
+            .unwrap_or(80.);
+        let by_time = prefs::enabled("AutoCleanByTime", true)
+            && self.last_clean.elapsed().as_secs_f64() >= minutes * 60.;
+        let by_usage = prefs::enabled("AutoCleanByThreshold", true)
+            && self
+                .view
+                .memory
+                .is_some_and(|m| m.percent as f64 >= threshold);
+        if by_time || by_usage {
+            self.clean(true);
+        }
+    }
+    fn clean(&mut self, auto: bool) {
+        if self.cleaning || self.smoke.is_some() {
+            return;
+        }
+        let mut flags = machine::saved_flags();
+        if auto {
+            flags = machine::auto_flags(flags, prefs::enabled("AutoCleanAllowFreezes", false));
+        } else if flags & machine::DISRUPTIVE != 0 {
+            let answer = unsafe {
+                MessageBoxW(
+                    Some(self.hwnd),
+                    w!("清理全部备用列表或已修改页面可能引起短暂卡顿。是否继续？"),
+                    w!("OneBox · 内存清理"),
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                )
+            };
+            if answer != IDYES {
+                return;
+            }
+        }
+        if flags == 0 {
+            self.note("未选择清理项目");
+            return;
+        }
+        self.cleaning = true;
+        self.last_clean = Instant::now();
+        self.note("正在清理内存…");
+        let tx = self.sender.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::Clean(service::clean(flags)));
+        });
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let mut redraw = self.panel.tick(now);
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                Event::Plans(plans) => {
+                    self.view.plans = plans;
+                    self.plans_pending = false;
+                }
+                Event::Power(success) => {
+                    if !success {
+                        self.note("电源计划切换失败");
+                    }
+                    self.refresh_slow();
+                }
+                Event::Cache(bytes) => {
+                    self.cache_pending = false;
+                    self.view.cache = bytes;
+                }
+                Event::Clean(result) => {
+                    self.cleaning = false;
+                    self.note(match result {
+                        Ok(bytes) => format!("已释放 {:.0} MB", bytes as f64 / 1048576.),
+                        Err(_) => "清理失败，请检查 OneBox 服务".into(),
+                    });
+                    self.refresh_readings();
+                }
+            }
+            redraw = true;
+        }
+        if let Some(sensors) = &self.sensors {
+            while let Ok(snapshot) = sensors.try_recv() {
+                self.view.update(snapshot);
+                redraw = true;
+            }
+        }
+        if now.saturating_duration_since(self.last_refresh) >= Duration::from_secs(1) {
+            let before = (self.view.volume, self.view.memory.map(|m| m.percent));
+            self.refresh_readings();
+            redraw |= self.panel.expanded()
+                || before != (self.view.volume, self.view.memory.map(|m| m.percent));
+        }
+        if self.last_slow.elapsed().as_secs() >= 10 {
+            self.refresh_slow();
+            redraw = true;
+        }
+        if self.view.mem
+            && self.smoke.is_none()
+            && !self.cache_pending
+            && self.visible
+            && self.panel.expanded()
+            && self.last_cache.elapsed().as_secs() >= 3
+        {
+            self.last_cache = now;
+            self.cache_pending = true;
+            let tx = self.sender.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Event::Cache(service::cache().ok()));
+            });
+        }
+        if self
+            .view
+            .status
+            .as_ref()
+            .is_some_and(|(t, _)| t.elapsed().as_secs() >= 4)
+        {
+            self.view.status = None;
+            redraw = true;
+        }
+        if redraw {
+            self.repaint();
+        }
+        if let Some(dir) = self.smoke.clone() {
+            let warmup = if self.sensors.is_some() { 5000 } else { 0 };
+            let elapsed = self.start.elapsed().as_millis().saturating_sub(warmup);
+            if self.smoke_step == 0 && elapsed >= 1600 {
+                self.snapshot(&dir.join("expanded.bmp"));
+                self.panel.toggle();
+                self.repaint();
+                self.smoke_step = 1;
+            } else if self.smoke_step == 1 && elapsed >= 3200 {
+                self.snapshot(&dir.join("collapsed.bmp"));
+                self.panel.toggle();
+                self.repaint();
+                self.smoke_step = 2;
+            } else if elapsed >= 5000 {
+                self.exit(0);
+            }
+        }
+    }
+
+    fn snapshot(&self, path: &std::path::Path) {
+        if self
+            .canvas
+            .as_ref()
+            .is_none_or(|c| c.save_bmp(path).is_err())
+        {
+            self.exit(2);
+        }
+    }
+    fn exit(&self, code: i32) {
+        unsafe {
+            PostQuitMessage(code);
+        }
+    }
+    fn hide(&mut self) {
+        if self.tray.is_none() {
+            self.exit(0);
+            return;
+        }
+        self.visible = false;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        self.canvas = None;
+    }
+    fn show(&mut self) {
+        self.visible = true;
+        self.repaint();
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    fn menu(&mut self, source: Action) -> Result<()> {
+        let mut menu = Popup::new()?;
+        match source {
+            Action::Power => {
+                for plan in &self.view.plans {
+                    menu.item(&plan.name, plan.active, Command::Plan(plan.id))?;
+                }
+                menu.separator()?;
+                menu.item("系统电源选项", false, Command::PowerOptions)?;
+            }
+            Action::Output => {
+                for device in &self.view.devices {
+                    menu.item(
+                        &device.name,
+                        device.active,
+                        Command::Device(device.id.clone()),
+                    )?;
+                }
+                menu.separator()?;
+                menu.item("声音设置", false, Command::SoundOptions)?;
+                menu.item("刷新设备", false, Command::Refresh)?;
+            }
+            Action::Monitor => {
+                let mut text = String::new();
+                if let Some(snapshot) = &self.view.snapshot {
+                    for metric in &snapshot.metrics {
+                        let value = metric
+                            .value
+                            .map_or("--".to_owned(), |v| format!("{v:.1} {}", metric.unit));
+                        let name = if metric.name.is_empty() {
+                            &metric.key
+                        } else {
+                            &metric.name
+                        };
+                        text.push_str(&format!("{name}    {value}\n"));
+                    }
+                }
+                if text.is_empty() {
+                    text = "暂未收到传感器数据，请检查 OneBox 服务及监控配置。".into();
+                }
+                unsafe {
+                    MessageBoxW(
+                        Some(self.hwnd),
+                        &HSTRING::from(text),
+                        w!("OneBox · 硬件监控"),
+                        MB_OK,
+                    );
+                }
+                return Ok(());
+            }
+            Action::Clean => {
+                let flags = machine::saved_flags();
+                for (i, (_, name)) in machine::CLEAN_KEYS.iter().enumerate() {
+                    menu.item(name, flags & (1 << i) != 0, Command::CleanOption(i))?;
+                }
+            }
+            _ => {
+                menu.item("显示窗口", false, Command::Show)?;
+                menu.item(
+                    if self.panel.expanded() {
+                        "折叠窗口"
+                    } else {
+                        "展开窗口"
+                    },
+                    false,
+                    Command::Toggle,
+                )?;
+                menu.item("始终置顶", self.panel.topmost, Command::Top)?;
+                menu.item("锁定位置", self.panel.locked, Command::Lock)?;
+                menu.item("自动折叠", self.panel.auto, Command::Auto)?;
+                menu.item(
+                    "手动折叠后也自动展开",
+                    self.panel.expand_manual,
+                    Command::ExpandManual,
+                )?;
+                menu.separator()?;
+                if self.view.mem {
+                    menu.item("清理内存", false, Command::Clean)?;
+                    menu.item("选择清理项目…", false, Command::Options)?;
+                }
+                menu.item("刷新状态", false, Command::Refresh)?;
+                menu.separator()?;
+                menu.item("退出 OneBox", false, Command::Exit)?;
+            }
+        }
+        if let Some(command) = menu.pick(self.hwnd) {
+            self.command(command)?;
+        }
+        Ok(())
+    }
+
+    fn command(&mut self, command: Command) -> Result<()> {
+        match command {
+            Command::Show => self.show(),
+            Command::Exit => self.exit(0),
+            Command::Toggle => self.panel.toggle(),
+            Command::Lock => {
+                self.panel.locked = !self.panel.locked;
+                prefs::set("LockPosition", self.panel.locked as u8)?;
+            }
+            Command::Top => {
+                self.panel.topmost = !self.panel.topmost;
+                self.topmost()?;
+                prefs::set("Topmost", self.panel.topmost as u8)?;
+            }
+            Command::Auto => {
+                self.panel.auto = !self.panel.auto;
+                prefs::set("AutoCollapse", self.panel.auto as u8)?;
+            }
+            Command::ExpandManual => {
+                self.panel.expand_manual = !self.panel.expand_manual;
+                prefs::set("AutoExpandAfterManual", self.panel.expand_manual as u8)?;
+            }
+            Command::Clean => self.clean(false),
+            Command::Options => self.menu(Action::Clean)?,
+            Command::CleanOption(i) => {
+                let key = machine::CLEAN_KEYS[i].0;
+                prefs::set(
+                    &format!("Clean.{key}"),
+                    (machine::saved_flags() & (1 << i) == 0) as u8,
+                )?;
+            }
+            Command::PowerOptions => open("powercfg.cpl")?,
+            Command::SoundOptions => open("ms-settings:sound")?,
+            Command::Plan(id) => {
+                let tx = self.sender.clone();
+                thread::spawn(move || {
+                    let _ = tx.send(Event::Power(machine::activate(&id).is_ok()));
+                });
+            }
+            Command::Device(id) => {
+                audio::activate(&id)?;
+                self.refresh_slow();
+                self.refresh_readings();
+            }
+            Command::Refresh => {
+                self.refresh_slow();
+                self.refresh_readings();
+            }
+        }
+        Ok(())
+    }
+    fn hotkey(&mut self, id: i32) -> Result<()> {
+        match id {
+            AUDIO_CYCLE if !self.view.devices.is_empty() => {
+                let list = &self.view.devices;
+                let i = list
+                    .iter()
+                    .position(|d| d.active)
+                    .map_or(0, |i| (i + 1) % list.len());
+                self.command(Command::Device(list[i].id.clone()))?;
+            }
+            POWER_CYCLE if !self.view.plans.is_empty() => {
+                let list = &self.view.plans;
+                let i = list
+                    .iter()
+                    .position(|d| d.active)
+                    .map_or(0, |i| (i + 1) % list.len());
+                self.command(Command::Plan(list[i].id))?;
+            }
+            n if (FIRST_DEVICE..FIRST_DEVICE + 256).contains(&n) => {
+                if let Some(dev) = self.view.devices.get((n - FIRST_DEVICE) as usize) {
+                    self.command(Command::Device(dev.id.clone()))?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn volume(&mut self, level: u32) -> Result<()> {
+        if let Some(a) = &self.audio {
+            a.set_volume(level)?;
+            self.view.volume = a.volume();
+        }
+        Ok(())
+    }
+    fn click(&mut self, action: Action, x: f32) -> Result<()> {
+        match action {
+            Action::Slot(i) => {
+                if let Some(launcher) = &mut self.view.launcher {
+                    if let Some(path) = launcher.paths.get(i) {
+                        open(path)?;
+                    } else {
+                        launcher.menu(self.hwnd, i)?;
+                    }
+                }
+            }
+            Action::Fold => self.panel.toggle(),
+            Action::Lock => self.command(Command::Lock)?,
+            Action::Hide => self.hide(),
+            Action::Clean => self.clean(false),
+            Action::Mute => {
+                if let Some(a) = &self.audio {
+                    a.toggle_mute()?;
+                    self.view.volume = a.volume();
+                }
+            }
+            Action::Volume => {
+                self.drag = Some(Drag::Volume);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.volume(view::volume_at(x))?;
+            }
+            _ => self.menu(action)?,
+        }
+        Ok(())
+    }
+    fn cursor(&self) -> POINT {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        p
+    }
+    fn motion(&mut self, x: f32, y: f32) -> Result<()> {
+        if !self.inside {
+            self.inside = true;
+            let mut event = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                hwndTrack: self.hwnd,
+                dwFlags: TME_LEAVE,
+                ..Default::default()
+            };
+            unsafe {
+                TrackMouseEvent(&mut event)?;
+            }
+            self.panel.enter();
+            self.repaint();
+        }
+        match self.drag {
+            Some(Drag::Window(dx, dy)) => {
+                let p = self.cursor();
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        None,
+                        p.x - dx,
+                        p.y - dy,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    )?;
+                }
+            }
+            Some(Drag::Volume) => {
+                self.volume(view::volume_at(x))?;
+                self.repaint();
+            }
+            None => {
+                let hover = view::hit(&self.hits, x, y);
+                if hover != self.view.hover {
+                    self.view.hover = hover;
+                    self.repaint();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn dispatch(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Result<Option<LRESULT>> {
+        let x = lp.0 as i16 as f32 / self.scale;
+        let y = (lp.0 >> 16) as i16 as f32 / self.scale;
+        if self.smoke.is_some() && msg != WM_TIMER && msg != WM_CLOSE {
+            return Ok(None);
+        }
+        match msg {
+            WM_TIMER if wp.0 == 1 => {
+                self.tick();
+                return Ok(Some(LRESULT(0)));
+            }
+            WM_TIMER if wp.0 == 2 => {
+                self.auto_clean();
+            }
+            WM_CLOSE => self.hide(),
+            WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                self.position(false)?;
+            }
+            WM_MOUSEMOVE => {
+                self.motion(x, y)?;
+                return Ok(Some(LRESULT(0)));
+            }
+            WM_MOUSELEAVE => {
+                self.inside = false;
+                self.view.hover = None;
+                if self.drag.is_none() {
+                    self.panel.leave(Instant::now());
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(action) = view::hit(&self.hits, x, y) {
+                    self.click(action, x)?;
+                } else if y < panel::HEADER && !self.panel.locked {
+                    let r = bounds(self.hwnd);
+                    let p = self.cursor();
+                    self.drag = Some(Drag::Window(p.x - r.left, p.y - r.top));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                if matches!(self.drag, Some(Drag::Window(..))) {
+                    self.save_position();
+                }
+                if self.drag.take().is_some() && msg == WM_LBUTTONUP {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                if !self.inside {
+                    self.panel.leave(Instant::now());
+                }
+            }
+            WM_RBUTTONUP => match view::hit(&self.hits, x, y) {
+                Some(Action::Slot(i)) => {
+                    if let Some(launcher) = &mut self.view.launcher {
+                        launcher.menu(self.hwnd, i)?;
+                    }
+                }
+                Some(Action::Clean) => self.menu(Action::Clean)?,
+                _ => self.menu(Action::Settings)?,
+            },
+            WM_DROPFILES => {
+                if let Some(launcher) = &mut self.view.launcher {
+                    let rejected = launcher.drop_files(wp)?;
+                    if rejected > 0 {
+                        self.note(format!("快捷启动已满，未添加 {rejected} 项"));
+                    }
+                    if !self.panel.expanded() {
+                        self.panel.toggle();
+                    }
+                }
+            }
+            WM_MOUSEWHEEL if self.view.audio => {
+                if let Some((level, _)) = self.view.volume {
+                    self.volume(
+                        (level as i32 + if (wp.0 >> 16) as i16 > 0 { 2 } else { -2 }).clamp(0, 100)
+                            as u32,
+                    )?;
+                }
+            }
+            WM_SETCURSOR if self.view.hover.is_some() => {
+                unsafe {
+                    SetCursor(Some(LoadCursorW(None, IDC_HAND)?));
+                }
+                return Ok(Some(LRESULT(1)));
+            }
+            WM_HOTKEY => self.hotkey(wp.0 as i32)?,
+            SHOW_MESSAGE => self.show(),
+            TRAY_MESSAGE => match lp.0 as u32 {
+                WM_LBUTTONUP => self.show(),
+                WM_MBUTTONUP if self.view.mem => self.clean(false),
+                WM_RBUTTONUP => self.menu(Action::Settings)?,
+                _ => return Ok(Some(LRESULT(0))),
+            },
+            _ if self
+                .tray
+                .as_ref()
+                .is_some_and(|t| t.taskbar_created == msg && msg != 0) =>
+            {
+                if let Some(t) = &self.tray {
+                    t.add()?;
+                }
+            }
+            _ => return Ok(None),
+        }
+        self.repaint();
+        Ok(Some(LRESULT(0)))
+    }
+    pub fn error(&mut self, err: windows::core::Error) {
+        self.note(format!("操作失败 · {}", err.message()));
+        self.repaint();
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        self.keys.clear(self.hwnd);
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), 1);
+            let _ = KillTimer(Some(self.hwnd), 2);
+        }
+    }
+}

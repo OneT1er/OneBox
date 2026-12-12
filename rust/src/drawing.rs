@@ -1,0 +1,324 @@
+//! Direct2D + DirectWrite on a premultiplied BGRA surface. The surface
+//! survives refreshes and is replaced only when the physical size changes.
+use std::collections::HashMap;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::*,
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Gdi::*,
+        },
+        UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
+    },
+    core::{Error, Result, w},
+};
+use windows_numerics::Vector2;
+
+pub type Rect = D2D_RECT_F;
+pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        left: x,
+        top: y,
+        right: x + width,
+        bottom: y + height,
+    }
+}
+fn color(rgb: u32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: (rgb >> 16 & 255) as f32 / 255.,
+        g: (rgb >> 8 & 255) as f32 / 255.,
+        b: (rgb & 255) as f32 / 255.,
+        a: 1.,
+    }
+}
+
+struct Surface {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    size: SIZE,
+}
+impl Surface {
+    fn new(size: SIZE) -> Result<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size.cx,
+                biHeight: -size.cy,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        unsafe {
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                let _ = DeleteObject(bitmap.into());
+                return Err(Error::from_thread());
+            }
+            let old = SelectObject(dc, bitmap.into());
+            if old.is_invalid() {
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(bitmap.into());
+                return Err(Error::from_thread());
+            }
+            Ok(Self {
+                dc,
+                bitmap,
+                old,
+                bits: bits.cast(),
+                size,
+            })
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Font {
+    Label,
+    Heading,
+    Number,
+    Small,
+    Brand,
+    Icon,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Canvas {
+    icons: HashMap<String, Option<ID2D1Bitmap>>,
+    target: ID2D1DCRenderTarget,
+    brush: ID2D1SolidColorBrush,
+    fonts: HashMap<(Font, Align), IDWriteTextFormat>,
+    surface: Surface,
+}
+impl Canvas {
+    pub fn new(size: SIZE) -> Result<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                ..Default::default()
+            })?;
+            let brush = target.CreateSolidColorBrush(&color(0), None)?;
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut fonts = HashMap::new();
+            for (font, em, bold) in [
+                (Font::Label, 12., false),
+                (Font::Heading, 12., true),
+                (Font::Number, 17., true),
+                (Font::Small, 10.5, false),
+                (Font::Brand, 14., true),
+                (Font::Icon, 14., false),
+            ] {
+                for (align, style) in [
+                    (Align::Left, DWRITE_TEXT_ALIGNMENT_LEADING),
+                    (Align::Right, DWRITE_TEXT_ALIGNMENT_TRAILING),
+                    (Align::Center, DWRITE_TEXT_ALIGNMENT_CENTER),
+                ] {
+                    let family = if font == Font::Icon {
+                        w!("Segoe MDL2 Assets")
+                    } else {
+                        w!("Microsoft YaHei UI")
+                    };
+                    let weight = if bold {
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD
+                    } else {
+                        DWRITE_FONT_WEIGHT_NORMAL
+                    };
+                    let fmt = writer.CreateTextFormat(
+                        family,
+                        None,
+                        weight,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        em,
+                        w!("zh-CN"),
+                    )?;
+                    fmt.SetTextAlignment(style)?;
+                    fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                    fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    if font != Font::Icon {
+                        let ellipsis = writer.CreateEllipsisTrimmingSign(&fmt)?;
+                        fmt.SetTrimming(
+                            &DWRITE_TRIMMING {
+                                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                                ..Default::default()
+                            },
+                            &ellipsis,
+                        )?;
+                    }
+                    fonts.insert((font, align), fmt);
+                }
+            }
+            Ok(Self {
+                target,
+                brush,
+                fonts,
+                icons: HashMap::new(),
+                surface: Surface::new(size)?,
+            })
+        }
+    }
+    pub fn sync_icons(&mut self, paths: &[String]) {
+        self.icons.retain(|key, _| paths.contains(key));
+        for path in paths {
+            if !self.icons.contains_key(path) {
+                self.icons.insert(
+                    path.clone(),
+                    crate::launcher::load_icon(&self.target, path).ok(),
+                );
+            }
+        }
+    }
+    pub fn icon(&self, path: &str, bounds: Rect) -> bool {
+        if let Some(Some(bitmap)) = self.icons.get(path) {
+            unsafe {
+                self.target.DrawBitmap(
+                    bitmap,
+                    Some(&bounds),
+                    1.,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            true
+        } else {
+            false
+        }
+    }
+    pub fn begin(&mut self, size: SIZE, scale: f32) -> Result<()> {
+        if self.surface.size != size {
+            self.surface = Surface::new(size)?;
+        }
+        unsafe {
+            self.target.BindDC(
+                self.surface.dc,
+                &RECT {
+                    right: size.cx,
+                    bottom: size.cy,
+                    ..Default::default()
+                },
+            )?;
+            self.target.SetDpi(96. * scale, 96. * scale);
+            self.target.BeginDraw();
+            self.target.Clear(None);
+        }
+        Ok(())
+    }
+    pub fn present(&self, hwnd: HWND, point: POINT) -> Result<()> {
+        let blend = BLENDFUNCTION {
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+            ..Default::default()
+        };
+        unsafe {
+            self.target.EndDraw(None, None)?;
+            UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&point),
+                Some(&self.surface.size),
+                Some(self.surface.dc),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        }
+    }
+    pub fn fill(&self, bounds: Rect, radius: f32, rgb: u32) {
+        unsafe {
+            self.brush.SetColor(&color(rgb));
+            self.target.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: bounds,
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &self.brush,
+            );
+        }
+    }
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, rgb: u32) {
+        unsafe {
+            self.brush.SetColor(&color(rgb));
+            self.target.DrawLine(
+                Vector2 {
+                    X: from.0,
+                    Y: from.1,
+                },
+                Vector2 { X: to.0, Y: to.1 },
+                &self.brush,
+                width,
+                None,
+            );
+        }
+    }
+    pub fn text(&self, text: &str, bounds: Rect, style: Font, align: Align, rgb: u32) {
+        unsafe {
+            self.brush.SetColor(&color(rgb));
+            let units: Vec<u16> = text.encode_utf16().collect();
+            self.target.DrawText(
+                &units,
+                &self.fonts[&(style, align)],
+                &bounds,
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+    // Explicit smoke mode only. Capture this surface, never the desktop.
+    pub fn save_bmp(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let size = self.surface.size;
+        let bytes = (size.cx * size.cy * 4) as u32;
+        let mut f = std::fs::File::create(path)?;
+        f.write_all(b"BM")?;
+        for field in [
+            54 + bytes,
+            0,
+            54,
+            40,
+            size.cx as u32,
+            (-size.cy) as u32,
+            1 | (32 << 16),
+            0,
+            bytes,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            f.write_all(&field.to_le_bytes())?;
+        }
+        // Surface owns the 32bpp DIB for the duration of this read.
+        f.write_all(unsafe { std::slice::from_raw_parts(self.surface.bits, bytes as usize) })
+    }
+}

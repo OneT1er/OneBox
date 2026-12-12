@@ -7,6 +7,7 @@ src/obj/
 **/bin/
 **/obj/
 artifacts/
+/rust/target/
 TestResults/
 *.log
 *.user
