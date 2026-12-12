@@ -6,7 +6,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp, sources::GithubSource};
+use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp, sources::HttpSource};
 use windows::{
     Win32::{
         Foundation::*,
@@ -16,7 +16,12 @@ use windows::{
     core::{Error, HSTRING, Result, w},
 };
 
-const REPO: &str = "https://github.com/OneT1er/OneBox";
+// GitHub serves both releases.win.json and the full package via Latest.
+// Use HttpSource explicitly so Velopack doesn't query the rate-limited releases API.
+fn stable_source() -> HttpSource {
+    HttpSource::new("https://github.com/OneT1er/OneBox/releases/latest/download")
+}
+
 const INSTALLED: &str = "Update.ServiceWasInstalled";
 const PENDING: &str = "Update.PendingServiceRepair";
 const LAST_ERROR: &str = "Update.LastServiceError";
@@ -103,7 +108,7 @@ fn change_service(start: bool) -> Result<()> {
     Ok(())
 }
 fn installed() -> Option<UpdateManager> {
-    UpdateManager::new(GithubSource::new(REPO, None, false), None, None)
+    UpdateManager::new(stable_source(), None, None)
         .ok()
         .filter(|m| !m.get_is_portable() && m.get_app_id().eq_ignore_ascii_case("OneBox"))
 }
@@ -237,8 +242,11 @@ fn check() -> Event {
             }
             Event::Found(Candidate { manager, info })
         }
-        Ok(_) => Event::Done("当前已是最新版本".into()),
-        Err(e) => Event::Failed(format!("检查更新失败\n{e}")),
+        Ok(UpdateCheck::NoUpdateAvailable) => Event::Done("当前已是最新版本".into()),
+        Ok(UpdateCheck::RemoteIsEmpty) => Event::Failed("正式版更新清单为空，请稍后重试。".into()),
+        Err(e) => Event::Failed(format!(
+            "读取正式版更新清单失败，可从「关于」打开 GitHub 主页下载安装版。\n{e}"
+        )),
     }
 }
 fn valid_asset(file: &str, id: &str) -> bool {
@@ -350,6 +358,25 @@ impl Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Reads the public GitHub Latest feed"]
+    fn latest_has_a_windows_update_package() {
+        use velopack::sources::UpdateSource;
+        let feed = stable_source()
+            .get_release_feed("win", &Default::default(), "")
+            .expect("read releases.win.json");
+        let full = feed
+            .Assets
+            .iter()
+            .find(|a| a.Type == "Full")
+            .expect("full package");
+        assert!(valid_asset(&full.FileName, &full.PackageId));
+        assert_eq!(full.FileName, format!("OneBox-{}-full.nupkg", full.Version));
+        assert!(full.Size > 0);
+        assert_eq!(full.SHA256.len(), 64);
+    }
+
     #[test]
     fn update_uses_only_a_sibling_service_and_a_full_package() {
         let exe = r"C:\Program Files\OneBox\OneBox.Service.exe";

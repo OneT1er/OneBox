@@ -18,10 +18,10 @@
   · <a href="https://github.com/OneT1er/OneBox/releases/latest/download/OneBox-win-Portable.zip">下载便携版</a>
   · <a href="#安装与使用">安装说明</a>
   · <a href="#开发与构建">本地构建</a>
-  · <a href="CHANGELOG.md#v200-2026-12-12">v2.0.0 更新日志</a>
+  · <a href="CHANGELOG.md#v201-2026-12-12">v2.0.1 更新日志</a>
 </p>
 
-**v2.0.0** 用 Rust 重写了悬浮窗、托盘、设置、OneMic、Windows 服务和硬件采集进程。界面延续紫影主题和原有的九个设置分页，沿用 1.x 的用户配置和历史记录。
+**v2.0.1** 使用 GitHub 正式版直链检查更新，避免匿名 API 限流导致更新失败。2.0 系列用 Rust 重写了悬浮窗、托盘、设置、OneMic、Windows 服务和硬件采集进程。界面延续紫影主题和原有的九个设置分页，沿用 1.x 的用户配置和历史记录。
 
 ## 界面预览
 
@@ -39,6 +39,8 @@
 | --- | --- | --- |
 | 安装版 | 运行 `OneBox-win-Setup.exe`，按提示安装依赖 | 在「设置 → 关于」检查更新 |
 | 便携版 | 完整解压 `OneBox-win-Portable.zip`，运行顶层的 `OneBox.exe` | 退出程序后下载并解压新版 |
+
+如果 1.x 或 2.0.0 提示「无法连接 GitHub 更新源」，可能是当前网络的匿名 API 配额用完了。可以稍后重试，也可以直接[下载最新版安装包](https://github.com/OneT1er/OneBox/releases/latest/download/OneBox-win-Setup.exe)，退出旧版后运行，无需先卸载。
 
 - 支持 Windows 10 / 11 x64。硬件采集通过 LibreHardwareMonitor 调用 .NET 10，便携版用户可自行安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/download/dotnet/10.0)。
 - 从 1.x 升级时保留已有的 OneBoxSvc。未安装服务时，OneBox 以当前用户权限读取可用传感器，部分温度和特权内存清理功能不可用。
