@@ -22,6 +22,7 @@ const PREF: &str = "Launcher.Paths";
 #[derive(Default)]
 pub struct Launcher {
     pub paths: Vec<String>,
+    pub web: crate::favicon::Icons,
 }
 
 fn split(saved: &str) -> Vec<String> {
@@ -98,6 +99,7 @@ impl Launcher {
     pub fn load() -> Self {
         Self {
             paths: split(&prefs::get(PREF).unwrap_or_default()),
+            web: Default::default(),
         }
     }
     fn save(&mut self, paths: Vec<String>) -> Result<()> {

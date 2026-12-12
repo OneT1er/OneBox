@@ -549,7 +549,7 @@ impl View {
                     let image = rect(x + 4.625, y + 13., 18., 18.);
                     if !c.icon(path, image) {
                         c.symbol(
-                            if path.contains("://") {
+                            if path.contains("://") || crate::favicon::shortcut(path) {
                                 "Url"
                             } else {
                                 "Launcher"

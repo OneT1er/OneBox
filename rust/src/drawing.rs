@@ -239,10 +239,20 @@ impl Canvas {
         }
         self.symbols.draw(&self.target, &self.brush, name, bounds);
     }
-    pub fn sync_icons(&mut self, paths: &[String]) {
+    pub fn sync_icons(&mut self, launcher: &crate::launcher::Launcher) {
+        let paths = &launcher.paths;
         self.icons.retain(|key, _| paths.contains(key));
         for path in paths {
             if !self.icons.contains_key(path) {
+                if path.contains("://") || crate::favicon::shortcut(path) {
+                    if let Some(bytes) = launcher.web.get(path) {
+                        let bitmap = crate::images::site_icon(bytes).and_then(|image| unsafe {
+                            self.target.CreateBitmapFromWicBitmap(&image, None)
+                        });
+                        self.icons.insert(path.clone(), bitmap.ok());
+                    }
+                    continue;
+                }
                 self.icons.insert(
                     path.clone(),
                     crate::launcher::load_icon(&self.target, path).ok(),

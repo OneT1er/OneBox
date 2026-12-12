@@ -5,7 +5,6 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    ffi::c_void,
     ptr,
     time::{Duration, Instant},
 };
@@ -256,23 +255,7 @@ fn extract(data: &Value, picture: bool) -> Outcome {
     Ok(Output { text, image })
 }
 
-struct Http(*mut c_void);
-impl Http {
-    fn new(handle: *mut c_void) -> Result<Self> {
-        if handle.is_null() {
-            Err(Error::from_thread())
-        } else {
-            Ok(Self(handle))
-        }
-    }
-}
-impl Drop for Http {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = WinHttpCloseHandle(self.0);
-        }
-    }
-}
+use crate::http::Http;
 fn post(path: &str, key: &str, payload: &Value) -> Result<Value> {
     if !key_valid(key) {
         return Err(Error::from(E_INVALIDARG));

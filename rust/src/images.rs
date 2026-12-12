@@ -18,6 +18,12 @@ fn factory() -> Result<IWICImagingFactory> {
 }
 
 pub fn thumbnail(data: &[u8], max: u32) -> Result<IWICBitmap> {
+    decode(data, max, false)
+}
+pub fn site_icon(data: &[u8]) -> Result<IWICBitmap> {
+    decode(data, 36, true)
+}
+fn decode(data: &[u8], max: u32, site: bool) -> Result<IWICBitmap> {
     if data.is_empty() || data.len() > MAX_BYTES {
         return Err(Error::from(E_INVALIDARG));
     }
@@ -27,7 +33,30 @@ pub fn thumbnail(data: &[u8], max: u32) -> Result<IWICBitmap> {
         stream.InitializeFromMemory(data)?;
         let decoder =
             wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        let frame = decoder.GetFrame(0)?;
+        let frame = if site {
+            let mut best = None;
+            let mut rank = u32::MAX;
+            for i in 0..decoder.GetFrameCount()?.min(32) {
+                let Ok(frame) = decoder.GetFrame(i) else {
+                    continue;
+                };
+                let (mut width, mut height) = (0, 0);
+                if frame.GetSize(&mut width, &mut height).is_err()
+                    || width.min(height) < 8
+                    || width.max(height) > 2048
+                {
+                    continue;
+                }
+                let score = width.abs_diff(32) + height.abs_diff(32);
+                if score < rank {
+                    best = Some(frame);
+                    rank = score;
+                }
+            }
+            best.ok_or_else(|| Error::from(E_INVALIDARG))?
+        } else {
+            decoder.GetFrame(0)?
+        };
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
         if w == 0 || h == 0 || w as u64 * h as u64 > MAX_BYTES as u64 / 4 {

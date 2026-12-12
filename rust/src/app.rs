@@ -275,9 +275,10 @@ impl App {
         }
         let canvas = self.canvas.as_mut().unwrap();
         if self.panel.expanded()
-            && let Some(launcher) = &self.view.launcher
+            && let Some(launcher) = &mut self.view.launcher
         {
-            canvas.sync_icons(&launcher.paths);
+            launcher.web.update(&launcher.paths, self.smoke.is_none());
+            canvas.sync_icons(launcher);
         }
         canvas.begin(size, self.scale)?;
         self.hits = self.view.draw(canvas, &self.panel);
@@ -495,6 +496,9 @@ impl App {
         }
         let now = Instant::now();
         let mut redraw = self.panel.tick(now);
+        if let Some(launcher) = &mut self.view.launcher {
+            redraw |= launcher.web.update(&launcher.paths, self.smoke.is_none());
+        }
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Applied(keys) => {
@@ -641,7 +645,7 @@ impl App {
         let size = self.dimensions();
         let mut canvas = Canvas::new(size)?;
         if let Some(launcher) = &self.view.launcher {
-            canvas.sync_icons(&launcher.paths);
+            canvas.sync_icons(launcher);
         }
         canvas.begin(size, self.scale)?;
         self.view.draw(&canvas, &self.panel);
