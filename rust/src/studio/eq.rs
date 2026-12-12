@@ -31,6 +31,13 @@ pub struct Equalizer {
     state: Shared,
     selected: Option<usize>,
 }
+impl Drop for Equalizer {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            state.equalizer = None;
+        }
+    }
+}
 impl Equalizer {
     pub fn new(state: Shared) -> Self {
         Self {
@@ -39,7 +46,25 @@ impl Equalizer {
         }
     }
     pub fn open(owner: HWND, state: Shared) -> Result<HWND> {
-        windows_ui::open(owner, "OneMic · 均衡器", 706., 390., Self::new(state))
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+        let previous = state.borrow().equalizer;
+        if let Some(hwnd) = previous
+            && unsafe { IsWindow(Some(hwnd)).as_bool() }
+        {
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+            return Ok(hwnd);
+        }
+        let hwnd = windows_ui::open(
+            owner,
+            "OneMic · 均衡器",
+            706.,
+            390.,
+            Self::new(state.clone()),
+        )?;
+        state.borrow_mut().equalizer = Some(hwnd);
+        Ok(hwnd)
     }
     fn adjust(&self, i: usize, y: f32) -> Result<()> {
         let level = (((218. - y) / 6.5) * 2.).round().clamp(-24., 24.) * 0.5;

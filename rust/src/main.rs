@@ -53,6 +53,9 @@ const CLASS: PCWSTR = w!("OneBox.NativePanel");
 const ACTIVATE: PCWSTR = w!("Local\\OneBox-Activate");
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(result) = desktop::menu::handle(hwnd, msg, wp, lp) {
+        return result;
+    }
     // Win32 can synchronously re-enter this callback while a menu is open or
     // a layered window is resizing. Do not alias the active mutable state.
     let response = WINDOW.with(|cell| {

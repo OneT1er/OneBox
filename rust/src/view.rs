@@ -79,6 +79,8 @@ pub struct View {
     monitor: monitor::Monitor,
     pub status: Option<(Instant, String)>,
     pub hover: Option<Action>,
+    pub hover_started: Option<Instant>,
+    pub tooltip: bool,
 }
 
 impl View {
@@ -187,6 +189,66 @@ impl View {
         )
     }
 
+    pub fn set_hover(&mut self, hover: Option<Action>) {
+        self.hover = hover;
+        self.tooltip = false;
+        self.hover_started = hover.map(|_| Instant::now());
+    }
+    pub fn poll_tooltip(&mut self) -> bool {
+        if let Some(start) = self.hover_started {
+            let elapsed = start.elapsed().as_millis();
+            let active = (450..6000).contains(&elapsed);
+            if self.tooltip != active {
+                self.tooltip = active;
+                return true;
+            }
+        }
+        false
+    }
+    fn tip(&self, action: Action, panel: &Panel) -> Option<&str> {
+        use crate::studio::control::Button;
+        Some(match action {
+            Action::Studio(key) => match key {
+                Button::Open => "打开 OneMic 工作室",
+                Button::Share => "开始或停止共享",
+                Button::Monitor => "切换本地监听",
+                Button::Music => "切换 BGM 分享",
+                Button::Noise => "切换实时降噪",
+                Button::Eq => "切换均衡器",
+                Button::Explode => "切换炸麦效果",
+                Button::Settings => "OneMic 设置",
+            },
+            Action::Slot(i) => {
+                let Some(path) = self.launcher.as_ref()?.paths.get(i) else {
+                    return Some("拖入程序、快捷方式、文件夹或网址");
+                };
+                if path.contains("://") {
+                    path.split(['?', '#']).next()?
+                } else {
+                    path
+                }
+            }
+            Action::Device(i) => &self.devices.get(i)?.name,
+            Action::Lock => {
+                if panel.locked {
+                    "解锁位置"
+                } else {
+                    "锁定位置"
+                }
+            }
+            Action::Hide => "隐藏到托盘",
+            Action::Fold => "折叠窗口",
+            Action::Mute => "切换静音",
+            Action::Monitor => {
+                if self.metrics_closed {
+                    "展开硬件监控"
+                } else {
+                    "折叠硬件监控"
+                }
+            }
+            _ => return None,
+        })
+    }
     pub fn draw(&self, c: &Canvas, panel: &Panel) -> Vec<Hit> {
         let mut hits = Vec::new();
         let mut button = |bounds: Rect, action: Action, label: &str, tint: u32| {
@@ -614,6 +676,32 @@ impl View {
         if let Some((_, msg)) = &self.status {
             c.text(msg, rect(12., y, 256., 22.), Small, Center, SOFT);
         }
+        // Draw within the existing surface, outside the hovered control.
+        // This keeps hit testing, auto-collapse and activation unchanged.
+        if self.tooltip
+            && let Some(action) = self.hover
+            && let Some(label) = self.tip(action, panel)
+            && let Some(Hit(r, _)) = hits.iter().find(|h| h.1 == action)
+        {
+            let w = (label
+                .chars()
+                .take(80)
+                .map(|c| if c.is_ascii() { 7. } else { 13. })
+                .sum::<f32>()
+                + 22.)
+                .clamp(54., WIDTH - 12.);
+            let x = ((r.left + r.right - w) * 0.5).clamp(6., WIDTH - w - 6.);
+            let y = if r.top > 39. {
+                r.top - 34.
+            } else {
+                r.bottom + 4.
+            };
+            if y + 30. <= h {
+                c.fill(rect(x, y, w, 29.), 7., 0x575171);
+                c.fill(rect(x + 1., y + 1., w - 2., 27.), 6., 0x252234);
+                c.text(label, rect(x + 8., y, w - 16., 29.), Small, Center, TEXT);
+            }
+        }
         hits
     }
 }
@@ -621,6 +709,29 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_does_not_change_layout_or_reveal_web_parameters() {
+        let mut v = View {
+            launcher: Some(crate::launcher::Launcher {
+                paths: vec!["https://example.org/title?token=secret#private".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let panel = Panel::default();
+        let height = v.height(&panel);
+        v.set_hover(Some(Action::Slot(0)));
+        assert!(!v.poll_tooltip());
+        v.hover_started = Some(Instant::now() - std::time::Duration::from_secs(1));
+        assert!(v.poll_tooltip());
+        assert_eq!(
+            v.tip(Action::Slot(0), &panel),
+            Some("https://example.org/title")
+        );
+        assert_eq!(v.height(&panel), height);
+        v.set_hover(None);
+        assert!(!v.tooltip);
+    }
     #[test]
     fn volume_range_and_half_open_hit_rects() {
         assert_eq!(

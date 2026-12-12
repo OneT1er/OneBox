@@ -10,6 +10,9 @@ type Handler = Rc<RefCell<dyn FnMut(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT
 thread_local! {static WINDOWS:RefCell<HashMap<*mut std::ffi::c_void,Handler>>=RefCell::new(HashMap::new());}
 const CLASS: PCWSTR = w!("OneBox.Auxiliary");
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(result) = desktop::menu::handle(hwnd, msg, wp, lp) {
+        return result;
+    }
     let callback = WINDOWS.with(|map| {
         if msg == WM_NCDESTROY {
             map.borrow_mut().remove(&hwnd.0)

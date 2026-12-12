@@ -80,6 +80,25 @@ struct Route {
     dsp: Dsp,
     notes: Vec<String>,
 }
+fn mic_candidate<'a>(s: &Config, inputs: &'a [Endpoint]) -> Option<&'a Endpoint> {
+    inputs
+        .iter()
+        .find(|d| !d.cable() && (s.input_id.is_empty() || s.input_id == d.id))
+}
+fn monitor_candidate<'a>(s: &Config, outputs: &'a [Endpoint]) -> Option<&'a Endpoint> {
+    let mut local = outputs.iter().filter(|d| !d.cable());
+    local
+        .clone()
+        .find(|d| d.id == s.monitor_id)
+        .or_else(|| local.next())
+}
+// Poll device and process lists off the render thread. An unavailable input
+// must not cause periodic breaks in the virtual cable's existing mix.
+fn route_changed(s: &Config, pid: Option<u32>, need_mic: bool, need_monitor: bool) -> bool {
+    (need_mic && devices(eCapture).is_ok_and(|v| mic_candidate(s, &v).is_some()))
+        || (need_monitor && devices(eRender).is_ok_and(|v| monitor_candidate(s, &v).is_some()))
+        || (s.music && applications().is_ok_and(|apps| resolve(s, &apps) != pid))
+}
 impl Route {
     fn connect(s: &Config) -> Result<Self> {
         let devices_out = devices(eRender)?;
@@ -90,11 +109,8 @@ impl Route {
         let output = Render::new(&dest.id, 40)?;
         let mut notes = Vec::new();
         let mic = if s.microphone {
-            let input = devices(eCapture)
-                .unwrap_or_default()
-                .into_iter()
-                .find(|d| !d.cable() && (s.input_id.is_empty() || s.input_id == d.id));
-            let mic = input.and_then(|d| Capture::microphone(&d.id).ok());
+            let inputs = devices(eCapture).unwrap_or_default();
+            let mic = mic_candidate(s, &inputs).and_then(|d| Capture::microphone(&d.id).ok());
             if mic.is_none() {
                 notes.push("麦克风不可用，等待重新连接".into());
             }
@@ -116,12 +132,8 @@ impl Route {
             notes.push("等待所选应用播放".into());
         }
         let monitor = if s.monitor || !s.sound_effects.is_empty() {
-            let mut available = devices_out.iter().filter(|d| !d.cable() && d.id != dest.id);
-            let local = available
-                .clone()
-                .find(|d| d.id == s.monitor_id)
-                .or_else(|| available.next());
-            let render = local.and_then(|d| Render::new(&d.id, 60).ok());
+            let render =
+                monitor_candidate(s, &devices_out).and_then(|d| Render::new(&d.id, 60).ok());
             if render.is_none() {
                 notes.push("未找到可用的本地耳机".into());
             }
@@ -206,7 +218,7 @@ impl Task {
             let mut last_poll = Instant::now();
             let mut peaks = [0f32; 3];
             let mut slow = 0;
-            let mut poll = None::<Receiver<Option<u32>>>;
+            let mut poll = None::<Receiver<bool>>;
             loop {
                 loop {
                     match self.rx.try_recv() {
@@ -226,17 +238,17 @@ impl Task {
                 let s = &self.settings;
                 if last_poll.elapsed() >= Duration::from_secs(4) && self.clip.is_none() {
                     last_poll = Instant::now();
-                    if (s.microphone && route.mic.is_none())
-                        || ((s.monitor || !s.sound_effects.is_empty()) && route.monitor.is_none())
-                    {
-                        continue 'connect;
-                    }
-                    if s.music && poll.is_none() {
+                    let need_mic = s.microphone && route.mic.is_none();
+                    let need_monitor =
+                        (s.monitor || !s.sound_effects.is_empty()) && route.monitor.is_none();
+                    if (need_mic || need_monitor || s.music) && poll.is_none() {
+                        let pid = route.pid;
                         let (tx, rx) = mpsc::channel();
                         let config = s.clone();
                         thread::spawn(move || {
                             let _ = mta(|| {
-                                let _ = tx.send(resolve(&config, &applications()?));
+                                let _ =
+                                    tx.send(route_changed(&config, pid, need_mic, need_monitor));
                                 Ok(())
                             });
                         });
@@ -247,7 +259,7 @@ impl Task {
                     && self.clip.is_none()
                 {
                     match rx.try_recv() {
-                        Ok(pid) if pid != route.pid => continue 'connect,
+                        Ok(true) => continue 'connect,
                         Ok(_) | Err(TryRecvError::Disconnected) => poll = None,
                         _ => {}
                     }
@@ -327,6 +339,34 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_endpoints_exclude_virtual_cables_and_respect_the_selected_mic() {
+        let s = Config {
+            input_id: "mic".into(),
+            monitor_id: "ear".into(),
+            ..Default::default()
+        };
+        let mut devices = vec![Endpoint {
+            id: "cable".into(),
+            name: "CABLE Input (VB-Audio Virtual Cable)".into(),
+            default: true,
+        }];
+        assert!(monitor_candidate(&s, &devices).is_none());
+        assert!(mic_candidate(&s, &devices).is_none());
+        devices.push(Endpoint {
+            id: "ear".into(),
+            name: "Headphones".into(),
+            default: false,
+        });
+        assert_eq!(monitor_candidate(&s, &devices).unwrap().id, "ear");
+        assert!(mic_candidate(&s, &devices).is_none());
+        devices.push(Endpoint {
+            id: "mic".into(),
+            name: "Microphone".into(),
+            default: true,
+        });
+        assert_eq!(mic_candidate(&s, &devices).unwrap().id, "mic");
+    }
     #[test]
     fn changing_live_levels_does_not_reopen_devices() {
         let a = Config::default();

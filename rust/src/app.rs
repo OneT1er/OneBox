@@ -459,8 +459,12 @@ impl App {
                     reloaded.borrow().config.auto_start_audio;
                 next.studio = Some(studio.clone());
             } else {
-                studio.borrow_mut().stop();
-                if let Some(hwnd) = studio.borrow().window {
+                let windows = {
+                    let mut studio = studio.borrow_mut();
+                    studio.stop();
+                    [studio.equalizer.take(), studio.window.take()]
+                };
+                for hwnd in windows.into_iter().flatten() {
                     crate::windows_ui::close(hwnd);
                 }
             }
@@ -543,6 +547,7 @@ impl App {
         }
         let now = Instant::now();
         let mut redraw = self.panel.tick(now);
+        redraw |= self.view.poll_tooltip();
         let mut progress = None;
         if self.updates.poll(self.hwnd, |v| progress = Some(v)) {
             self.exit(0);
@@ -770,6 +775,7 @@ impl App {
         crate::toast::preview(dir)?;
         crate::text_window::preview(self.hwnd, dir)?;
         crate::settings::preview(dir)?;
+        crate::desktop::menu::preview(dir)?;
         crate::studio::window::preview(dir)?;
         clipboard::preview(self.hwnd, dir)?;
         crate::translated_image::preview(dir)
@@ -899,6 +905,7 @@ impl App {
                 }
             }
             _ => {
+                menu.header = true;
                 menu.item("显示窗口", false, Command::Show)?;
                 menu.item("开机自启", prefs::starts(), Command::Startup)?;
                 menu.item(
@@ -1270,7 +1277,7 @@ impl App {
             None => {
                 let hover = view::hit(&self.hits, x, y);
                 if hover != self.view.hover {
-                    self.view.hover = hover;
+                    self.view.set_hover(hover);
                     self.repaint();
                 }
             }
@@ -1283,6 +1290,13 @@ impl App {
         let y = (lp.0 >> 16) as i16 as f32 / self.scale;
         if self.smoke.is_some() && msg != WM_TIMER && msg != WM_CLOSE {
             return Ok(None);
+        }
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CLOSE
+        ) {
+            self.view.tooltip = false;
+            self.view.hover_started = None;
         }
         match msg {
             WM_TIMER if wp.0 == 1 => {
@@ -1302,7 +1316,7 @@ impl App {
             }
             WM_MOUSELEAVE => {
                 self.inside = false;
-                self.view.hover = None;
+                self.view.set_hover(None);
                 if self.drag.is_none() {
                     self.panel.leave(Instant::now());
                 }

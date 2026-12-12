@@ -131,6 +131,15 @@ struct Window {
     last: Instant,
     updating: Option<Receiver<Devices>>,
 }
+impl Drop for Window {
+    fn drop(&mut self) {
+        if self.live
+            && let Ok(mut state) = self.shared.try_borrow_mut()
+        {
+            state.window = None;
+        }
+    }
+}
 impl Window {
     fn new(shared: Shared, live: bool, options: impl Fn() + 'static) -> Self {
         Self {

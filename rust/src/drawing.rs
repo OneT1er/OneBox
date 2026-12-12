@@ -323,13 +323,19 @@ impl Canvas {
         }
         Ok(())
     }
+    pub fn dc(&self) -> HDC {
+        self.surface.dc
+    }
     pub fn blit(&self, dc: HDC) -> Result<()> {
+        self.blit_at(dc, 0, 0)
+    }
+    pub fn blit_at(&self, dc: HDC, left: i32, top: i32) -> Result<()> {
         unsafe {
             self.target.EndDraw(None, None)?;
             BitBlt(
                 dc,
-                0,
-                0,
+                left,
+                top,
                 self.surface.size.cx,
                 self.surface.size.cy,
                 Some(self.surface.dc),

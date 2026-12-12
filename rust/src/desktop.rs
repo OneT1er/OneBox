@@ -146,15 +146,22 @@ impl Drop for Tray {
     }
 }
 
+pub mod menu;
 pub struct Popup<T> {
     menu: HMENU,
     items: Vec<T>,
+    labels: Vec<String>,
+    pub header: bool,
+    theme: Option<menu::Theme>,
 }
 impl<T> Popup<T> {
     pub fn new() -> Result<Self> {
         Ok(Self {
             menu: unsafe { CreatePopupMenu()? },
             items: Vec::new(),
+            labels: Vec::new(),
+            header: false,
+            theme: None,
         })
     }
     pub fn item(&mut self, label: &str, checked: bool, action: T) -> Result<()> {
@@ -163,6 +170,7 @@ impl<T> Popup<T> {
         } else {
             MF_STRING
         };
+        self.labels.push(label.to_string());
         let label = HSTRING::from(label.replace('&', "&&"));
         unsafe {
             AppendMenuW(self.menu, flags, self.items.len() + 1, &label)?;
@@ -178,6 +186,12 @@ impl<T> Popup<T> {
         let cmd = unsafe {
             GetCursorPos(&mut point).ok()?;
             let _ = SetForegroundWindow(hwnd);
+            self.theme = menu::Theme::install(
+                hwnd,
+                self.menu,
+                std::mem::take(&mut self.labels),
+                self.header,
+            );
             let choice = TrackPopupMenu(
                 self.menu,
                 TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
