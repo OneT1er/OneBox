@@ -138,7 +138,22 @@ mod tests {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap() };
         let icons = Symbols::new(&factory).unwrap();
-        assert_eq!(icons.paths.len(), 46);
+        assert_eq!(
+            icons.paths.len(),
+            include_str!("../assets/icons.txt").lines().count()
+        );
+        for name in [
+            "Brand",
+            "Window",
+            "OneMic",
+            "Eye",
+            "MemoryClean",
+            "Settings",
+            "Refresh",
+            "Exit",
+        ] {
+            assert!(icons.paths.contains_key(name), "Missing tray icon {name}");
+        }
         for (name, shape) in &icons.paths {
             let b = shape.bounds;
             assert!(b.bottom > b.top && b.right > b.left, "{name} {b:?}")

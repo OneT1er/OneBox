@@ -33,11 +33,12 @@ finally {
     $p.Dispose()
 }
 Add-Type -AssemblyName System.Drawing
-foreach ($name in 'expanded','collapsed','sections','metrics','chart','image-translation','toast','translation','clipboard','settings','settings-modules','settings-memory','settings-translate','settings-screenshot','settings-clipboard','settings-performance','settings-studio','settings-about','settings-memory-areas','settings-game','settings-fans','settings-picker','settings-metric','settings-shortcut','onemic','equalizer','with-onemic','menu') {
+foreach ($name in 'expanded','collapsed','sections','metrics','chart','image-translation','toast','translation','clipboard','settings','settings-modules','settings-memory','settings-translate','settings-screenshot','settings-clipboard','settings-performance','settings-studio','settings-about','settings-memory-areas','settings-game','settings-fans','settings-picker','settings-metric','settings-shortcut','onemic','equalizer','with-onemic','menu','tray-menu','tray-devices') {
     $bitmap = [Drawing.Bitmap]::FromFile((Join-Path $dir "$name.bmp"))
     try {
         if ($bitmap.Width -lt 150 -or $bitmap.Height -lt 22) { throw 'Invalid dimensions' }
-        if ($name -ne 'menu' -and $bitmap.GetPixel(0,0).ToArgb() -eq $bitmap.GetPixel(14,14).ToArgb()) { throw 'Empty or unrounded window' }
+        $sampleX = if ($name -eq 'tray-devices') { $bitmap.Width - 24 } else { 14 }
+        if ($name -ne 'menu' -and $bitmap.GetPixel(0,0).ToArgb() -eq $bitmap.GetPixel($sampleX,14).ToArgb()) { throw 'Empty or unrounded window' }
         $bitmap.Save((Join-Path $dir "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
         Write-Output "$name $($bitmap.Width)x$($bitmap.Height)"
     }

@@ -164,5 +164,6 @@ fn render() -> windows::core::Result<()> {
     crate::settings::screenshot(dir, snapshot, &keys)?;
     crate::chart::preview(&dir.join("chart.bmp"), data)?;
     crate::studio::window::preview(dir)?;
+    crate::app::preview_tray(dir)?;
     Ok(())
 }

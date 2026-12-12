@@ -30,7 +30,12 @@ use windows::{
     core::{GUID, Result, w},
 };
 
+mod tray_menu;
+#[cfg(test)]
+pub(crate) use tray_menu::preview as preview_tray;
+
 enum Event {
+    Tray(Command),
     Dropped(Vec<String>),
     StudioOptions,
     Settings(crate::settings::Notification),
@@ -42,6 +47,7 @@ enum Event {
     Cache(Option<u64>),
     Clean(std::io::Result<u64>),
 }
+#[derive(Clone)]
 enum Command {
     Studio,
     CheckUpdate,
@@ -599,6 +605,11 @@ impl App {
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Tray(command) => {
+                    if let Err(e) = self.command(command) {
+                        self.error(e);
+                    }
+                }
                 Event::Dropped(items) => {
                     if let Some(launcher) = &mut self.view.launcher {
                         match launcher.add_dropped(items) {
@@ -801,6 +812,7 @@ impl App {
         crate::text_window::preview(self.hwnd, dir)?;
         crate::settings::preview(dir, self.view.snapshot.clone())?;
         crate::desktop::menu::preview(dir)?;
+        tray_menu::preview(dir)?;
         crate::studio::window::preview(dir)?;
         clipboard::preview(self.hwnd, dir)?;
         crate::translated_image::preview(dir)
@@ -1408,7 +1420,7 @@ impl App {
             TRAY_MESSAGE => match lp.0 as u32 {
                 WM_LBUTTONUP => self.show(),
                 WM_MBUTTONUP if self.view.mem => self.clean(false),
-                WM_RBUTTONUP => self.menu(Action::Settings)?,
+                WM_RBUTTONUP => tray_menu::open(self)?,
                 _ => return Ok(Some(LRESULT(0))),
             },
             _ if self

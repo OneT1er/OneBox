@@ -21,7 +21,7 @@ struct Paint {
 }
 thread_local! {static ACTIVE:RefCell<Option<Paint>>=const{ RefCell::new(None) };}
 
-pub(super) fn text_width(label: &str) -> f32 {
+pub(crate) fn text_width(label: &str) -> f32 {
     label
         .chars()
         .take(120)
