@@ -12,14 +12,17 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::System::Com::CoCreateGuid;
-fn connect(command: i32, payload: Value) -> io::Result<(Pipe, Request<Value>)> {
+fn request(command: i32, payload: Value) -> io::Result<Message> {
     let id = unsafe { CoCreateGuid() }.map_err(io::Error::other)?;
-    let request = Request {
+    Ok(Request {
         version: VERSION,
         request_id: format!("{id:?}").to_lowercase(),
         command,
         payload,
-    };
+    })
+}
+fn connect(command: i32, payload: Value) -> io::Result<(Pipe, Request<Value>)> {
+    let request = request(command, payload)?;
     let mut pipe = Pipe::open(command == SUBSCRIBE)?;
     request.send(&mut pipe)?;
     pipe.deadline = Instant::now() + Duration::from_secs(15);
@@ -57,6 +60,38 @@ fn subscription(metrics: &str, interval: u32) -> Value {
         "minimumIntervalMilliseconds":interval.clamp(500,60000)})
 }
 
+enum Source {
+    Service(Pipe, Message),
+    Local(onebox::collector::Collector),
+}
+impl Source {
+    fn open(payload: Value) -> io::Result<Self> {
+        if !prefs::installed() {
+            return Self::local(payload);
+        }
+        let (pipe, request) = connect(SUBSCRIBE, payload)?;
+        Ok(Self::Service(pipe, request))
+    }
+    fn local(payload: Value) -> io::Result<Self> {
+        onebox::collector::Collector::start(request(SUBSCRIBE, payload)?).map(Self::Local)
+    }
+    fn receive(
+        &mut self,
+        deadline: Instant,
+        stop: Option<&Arc<AtomicBool>>,
+    ) -> io::Result<Option<Snapshot>> {
+        match self {
+            Self::Service(pipe, request) => {
+                pipe.cancelled = stop.cloned();
+                pipe.deadline = deadline;
+                request.receive(pipe).map(Some)
+            }
+            Self::Local(collector) => collector.next_while(deadline, || {
+                !stop.is_some_and(|s| s.load(Ordering::Acquire))
+            }),
+        }
+    }
+}
 pub struct Subscription {
     rx: Receiver<Option<Snapshot>>,
     stop: Arc<AtomicBool>,
@@ -80,11 +115,8 @@ fn listen(
         &prefs::get("Monitor.Metrics").unwrap_or_default(),
         prefs::number("Temp.IntervalMs").unwrap_or(1000),
     );
-    let (mut pipe, req) = connect(SUBSCRIBE, payload)?;
-    pipe.cancelled = Some(stop.clone());
-    loop {
-        pipe.deadline = Instant::now() + Duration::from_secs(75);
-        let sample = req.receive::<Snapshot>(&mut pipe)?;
+    let mut source = Source::open(payload)?;
+    while let Some(sample) = source.receive(Instant::now() + Duration::from_secs(75), Some(stop))? {
         if !sample.selection_applied || (sample.ready && sample.catalog_included) {
             return Err(io::Error::other("采集进程不支持已选传感器订阅"));
         }
@@ -93,6 +125,7 @@ fn listen(
             return Ok(());
         }
     }
+    Ok(())
 }
 
 // Only one subscription per GUI. On GUI exit the OS closes the pipe, and
@@ -113,20 +146,49 @@ pub fn monitor() -> Subscription {
     });
     Subscription { rx, stop }
 }
+fn catalog_request() -> Value {
+    json!({"selectedSensors":[],"includeCatalog":true,"minimumIntervalMilliseconds":1000})
+}
 pub fn catalog() -> io::Result<Snapshot> {
-    let (mut pipe, req) = connect(
-        SUBSCRIBE,
-        json!({"selectedSensors":[],"includeCatalog":true,"minimumIntervalMilliseconds":1000}),
-    )?;
+    read_catalog(Source::open(catalog_request())?)
+}
+fn read_catalog(mut source: Source) -> io::Result<Snapshot> {
     let end = Instant::now() + Duration::from_secs(25);
-    while Instant::now() < end {
-        pipe.deadline = end;
-        let sample = req.receive::<Snapshot>(&mut pipe)?;
+    while let Some(sample) = source.receive(end, None)? {
         if sample.ready && sample.catalog_included {
             return Ok(sample);
         }
     }
     Err(io::Error::other("传感器目录暂不可用"))
+}
+pub fn local_probe() -> io::Result<()> {
+    let catalog = read_catalog(Source::local(catalog_request())?)?;
+    let selection = catalog
+        .metrics
+        .iter()
+        .map(|m| m.key.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut source = Source::local(subscription(&selection, 500))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    for _ in 0..2 {
+        let sample = source
+            .receive(Instant::now() + Duration::from_secs(25), Some(&stop))?
+            .ok_or_else(|| io::Error::other("采集异常中止"))?;
+        if !sample.ready || sample.catalog_included || !sample.selection_applied {
+            return Err(io::Error::other("本地监控订阅失败"));
+        }
+        println!(
+            "Local collector: {} sensors, {} selected readings",
+            catalog.sensors.len(),
+            sample.metrics.len()
+        );
+    }
+    stop.store(true, Ordering::Release);
+    if source.receive(Instant::now(), Some(&stop))?.is_some() {
+        return Err(io::Error::other("本地监控未取消"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

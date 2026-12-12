@@ -66,5 +66,10 @@ foreach ($pattern in '*-full.nupkg','*-Portable.zip') {
         if ($entries -match '\.(log|pdb)$|(^|/)(obj|target|artifacts)/') { throw "Unexpected build artifacts in $pattern" }
     } finally { $zip.Dispose() }
 }
+$assets = @(Get-ChildItem -LiteralPath $dist -File | Where-Object { $_.Extension -in '.zip','.exe','.nupkg' })
+if ($assets.Count -ne 3 -or !($assets.Name -like '*-Setup.exe')) { throw 'Expected the installer, portable archive and full package' }
+$assets | Sort-Object Name | ForEach-Object {
+    '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.Name
+} | Set-Content -LiteralPath "$dist\SHA256SUMS.txt" -Encoding ascii
 Get-ChildItem -LiteralPath $dist -File | Select-Object Name,Length
 Write-Output $dist

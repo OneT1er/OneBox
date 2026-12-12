@@ -232,6 +232,21 @@ Velopack 产物输出到 `artifacts/packages/win-x64`。清理所有编译、测
 powershell -ExecutionPolicy Bypass -File scripts/clean.ps1
 ```
 
+### Rust 预览版
+
+`rust/` 中的悬浮窗、OneMic、Windows 服务和采集进程使用 Rust 实现。硬件采集通过 `rust/provider/` 调用 LibreHardwareMonitor，仍需 .NET 10 x64。构建还需支持 Rust 2024 的 x64 工具链和配套 C/C++ 编译器。首次打包前在仓库根目录运行 `dotnet tool restore`。
+
+```powershell
+./scripts/rust.ps1 test --locked
+./scripts/build-rust.ps1
+./scripts/smoke-rust.ps1
+./scripts/package-rust.ps1 -SkipBuild
+```
+
+编译产物在 `artifacts/rust-target/release`，预览安装包、便携包和校验值在 `artifacts/rust-packages/<时间>/output`。使用便携包时请解压整个目录，先退出正在运行的 OneBox，再打开 `OneBox Rust Preview.exe`。预览版使用独立的安装标识，与正式版共用用户设置、历史记录和单实例锁。预览版不接收正式版更新。
+
+已有的 OneBoxSvc 可以继续使用。未安装服务时，预览版以当前用户权限读取可用传感器，部分温度和特权内存清理不可用。`./scripts/smoke-rust.ps1 -WithService` 可验证服务连接并生成界面预览。运行 `OneBox.exe --audio-test` 使用合成信号检查三种降噪引擎，无需打开麦克风。
+
 ### GitHub Actions 云端构建与发布
 
 在 [Actions → Build and release](https://github.com/OneT1er/OneBox/actions/workflows/release.yml) 点击 **Run workflow**，可在 Windows 云端运行测试并打包，从运行页面下载 `OneBox-win-x64` 构建产物，手动构建不会发布 Release。
