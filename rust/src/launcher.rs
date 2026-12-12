@@ -1,8 +1,10 @@
+mod drop_target;
 use crate::{
     desktop::{self, Popup},
     input::{self, Field},
     prefs,
 };
+pub use drop_target::Registration;
 use windows::{
     Win32::{
         Foundation::*,
@@ -161,29 +163,22 @@ impl Launcher {
         self.save(paths)
     }
     pub fn drop_files(&mut self, wp: WPARAM) -> Result<u32> {
-        let mut paths = self.paths.clone();
-        let mut rejected = 0;
+        let h = HDROP(wp.0 as *mut _);
+        let (paths, skipped) = drop_target::files(h);
         unsafe {
-            let handle = HDROP(wp.0 as *mut _);
-            let count = DragQueryFileW(handle, u32::MAX, None);
-            for index in 0..count {
-                if paths.len() == SLOTS {
-                    rejected = count - index;
-                    break;
-                }
-                let len = DragQueryFileW(handle, index, None);
-                let mut buf = vec![0u16; len as usize + 1];
-                let copied = DragQueryFileW(handle, index, Some(&mut buf));
-                if copied > 0 {
-                    paths.push(String::from_utf16_lossy(&buf[..copied as usize]));
-                }
-            }
-            DragFinish(handle);
+            DragFinish(h);
         }
+        Ok(skipped + self.add_dropped(paths)?)
+    }
+    pub fn add_dropped(&mut self, items: Vec<String>) -> Result<u32> {
+        let mut paths = self.paths.clone();
+        let available = SLOTS.saturating_sub(paths.len());
+        let rejected = items.len().saturating_sub(available);
+        paths.extend(items.into_iter().take(available));
         if paths != self.paths {
             self.save(paths)?;
         }
-        Ok(rejected)
+        Ok(rejected as u32)
     }
 }
 

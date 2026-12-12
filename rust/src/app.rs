@@ -31,6 +31,7 @@ use windows::{
 };
 
 enum Event {
+    Dropped(Vec<String>),
     StudioOptions,
     Applied(Vec<String>),
     Screenshot(screenshot::Report),
@@ -77,6 +78,7 @@ enum Drag {
 }
 
 pub struct App {
+    drop_target: Option<crate::launcher::Registration>,
     updates: crate::updates::Updates,
     shooting: Arc<AtomicBool>,
     watch: Option<screenshot::Watch>,
@@ -142,6 +144,7 @@ impl App {
             });
         }
         Self {
+            drop_target: None,
             updates: Default::default(),
             shooting: Arc::default(),
             watch: None,
@@ -201,11 +204,7 @@ impl App {
                 }
             }
             self.tray = Tray::new(self.hwnd).ok();
-            if self.view.launcher.is_some() {
-                unsafe {
-                    windows::Win32::UI::Shell::DragAcceptFiles(self.hwnd, true);
-                }
-            }
+            self.sync_drop_target();
         }
         self.refresh_slow();
         self.refresh_readings();
@@ -430,6 +429,24 @@ impl App {
         });
     }
 
+    fn sync_drop_target(&mut self) {
+        let active = self.view.launcher.is_some();
+        if !active {
+            self.drop_target = None;
+        } else if self.drop_target.is_none() {
+            let tx = self.sender.clone();
+            self.drop_target = crate::launcher::Registration::new(self.hwnd, move |items| {
+                tx.send(Event::Dropped(items)).is_ok()
+            })
+            .ok();
+        }
+        unsafe {
+            windows::Win32::UI::Shell::DragAcceptFiles(
+                self.hwnd,
+                active && self.drop_target.is_none(),
+            );
+        }
+    }
     fn apply_settings(&mut self, keys: &[String]) -> Result<()> {
         if keys.is_empty() || self.smoke.is_some() {
             return Ok(());
@@ -495,9 +512,7 @@ impl App {
         if changed("App.FontFamily") {
             self.canvas = None;
         }
-        unsafe {
-            windows::Win32::UI::Shell::DragAcceptFiles(self.hwnd, self.view.launcher.is_some());
-        }
+        self.sync_drop_target();
         if changed("UI.ShowClipboard") {
             self.clipboard = if prefs::module("Clipboard") {
                 Some(clipboard::HistoryWorker::start()?)
@@ -562,6 +577,20 @@ impl App {
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Dropped(items) => {
+                    if let Some(launcher) = &mut self.view.launcher {
+                        match launcher.add_dropped(items) {
+                            Err(e) => self.error(e),
+                            Ok(rejected) if rejected > 0 => {
+                                self.note(format!("快捷启动已满，未添加 {rejected} 项"))
+                            }
+                            Ok(_) => {}
+                        }
+                        if !self.panel.expanded() {
+                            self.panel.toggle();
+                        }
+                    }
+                }
                 Event::StudioOptions => {
                     if let Err(e) = self.command(Command::Settings(7)) {
                         self.error(e);

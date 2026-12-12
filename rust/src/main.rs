@@ -38,7 +38,11 @@ use std::{cell::RefCell, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::*,
-        System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::*},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Ole::{OleInitialize, OleUninitialize},
+            Threading::*,
+        },
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
     core::{Error, HSTRING, PCWSTR, Result, w},
@@ -169,12 +173,12 @@ fn main() {
             }
             Some(m)
         };
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        OleInitialize(None)?;
         if args.is_empty() {
             updates::repair();
         }
         let result = run(smoke, !diagnostic || args[0] == "--smoke-service");
-        CoUninitialize();
+        OleUninitialize();
         if let Some(m) = mutex {
             let _ = CloseHandle(m);
         }
