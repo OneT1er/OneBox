@@ -146,12 +146,30 @@ pub fn preview(dir: &std::path::Path) -> Result<()> {
     c.finish_bmp(&dir.join("toast.bmp"))
 }
 pub fn show(owner: HWND, report: Report) -> Result<HWND> {
-    let compact = prefs::enabled("Screenshot.ToastCompact", false);
-    let duration = Duration::from_secs(
-        prefs::number::<u64>("Screenshot.ToastDurationSeconds")
-            .unwrap_or(5)
-            .clamp(1, 30),
-    );
+    show_options(
+        owner,
+        report,
+        prefs::enabled("Screenshot.ToastCompact", false),
+        prefs::number("Screenshot.ToastDurationSeconds").unwrap_or(5),
+        prefs::number("Screenshot.ToastPosition").unwrap_or(0),
+    )
+}
+pub fn example(owner: HWND, compact: bool, seconds: u64, corner: u8) -> Result<HWND> {
+    let sample = crate::screenshot::Saved {
+        app: "OneBox".into(),
+        path: "OneBox.png".into(),
+        source: "预览",
+    };
+    show_options(owner, Ok(sample), compact, seconds, corner)
+}
+fn show_options(
+    owner: HWND,
+    report: Report,
+    compact: bool,
+    seconds: u64,
+    corner: u8,
+) -> Result<HWND> {
+    let duration = Duration::from_secs(seconds.clamp(1, 30));
     let (w, h) = (
         if compact { 260. } else { 320. },
         if report.is_err() {
@@ -170,10 +188,13 @@ pub fn show(owner: HWND, report: Report) -> Result<HWND> {
     let pos = origin(
         desktop::monitor(unsafe { GetForegroundWindow() }).rcWork,
         size,
-        prefs::number("Screenshot.ToastPosition").unwrap_or(0),
+        corner,
     );
     let mut canvas = Canvas::new(size)?;
     let image = report.as_ref().ok().and_then(|saved| {
+        if saved.source == "预览" {
+            return canvas.bitmap(include_bytes!("../../src/app.png"), 544).ok();
+        }
         if saved.path.metadata().ok()?.len() > 256 * 1024 * 1024 {
             return None;
         }
@@ -198,6 +219,7 @@ pub fn show(owner: HWND, report: Report) -> Result<HWND> {
                 WM_LBUTTONUP => {
                     let p = windows_ui::coordinates(lp);
                     if let Ok(saved) = &card.report
+                        && saved.source != "预览"
                         && (p.x as f32) < (w - 36.) * scale
                         && let Some(dir) = saved.path.parent()
                     {

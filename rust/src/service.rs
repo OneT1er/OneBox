@@ -110,14 +110,21 @@ fn listen(
     stop: &Arc<AtomicBool>,
     sender: &SyncSender<Option<Snapshot>>,
     backoff: &mut u64,
+    catalog: bool,
 ) -> io::Result<()> {
-    let payload = subscription(
-        &prefs::get("Monitor.Metrics").unwrap_or_default(),
-        prefs::number("Temp.IntervalMs").unwrap_or(1000),
-    );
+    let payload = if catalog {
+        catalog_request()
+    } else {
+        subscription(
+            &prefs::get("Monitor.Metrics").unwrap_or_default(),
+            prefs::number("Temp.IntervalMs").unwrap_or(1000),
+        )
+    };
     let mut source = Source::open(payload)?;
     while let Some(sample) = source.receive(Instant::now() + Duration::from_secs(75), Some(stop))? {
-        if !sample.selection_applied || (sample.ready && sample.catalog_included) {
+        if (!catalog && !sample.selection_applied)
+            || (sample.ready && sample.catalog_included != catalog)
+        {
             return Err(io::Error::other("采集进程不支持已选传感器订阅"));
         }
         *backoff = 500;
@@ -128,15 +135,22 @@ fn listen(
     Ok(())
 }
 
-// Only one subscription per GUI. On GUI exit the OS closes the pipe, and
-// the relay terminates its private collector. No sensor access on UI thread.
+// The performance page and its picker share one cancellable catalog stream.
 pub fn monitor() -> Subscription {
+    subscribe(false)
+}
+pub fn preview() -> Subscription {
+    subscribe(true)
+}
+fn subscribe(catalog: bool) -> Subscription {
     let stop = Arc::new(AtomicBool::new(false));
     let cancelled = stop.clone();
     let (tx, rx) = mpsc::sync_channel(8);
     thread::spawn(move || {
         let mut backoff = 500;
-        while !cancelled.load(Ordering::Acquire) && listen(&cancelled, &tx, &mut backoff).is_err() {
+        while !cancelled.load(Ordering::Acquire)
+            && listen(&cancelled, &tx, &mut backoff, catalog).is_err()
+        {
             if tx.send(None).is_err() {
                 break;
             }
@@ -147,10 +161,7 @@ pub fn monitor() -> Subscription {
     Subscription { rx, stop }
 }
 fn catalog_request() -> Value {
-    json!({"selectedSensors":[],"includeCatalog":true,"minimumIntervalMilliseconds":1000})
-}
-pub fn catalog() -> io::Result<Snapshot> {
-    read_catalog(Source::open(catalog_request())?)
+    json!({"selectedSensors":[],"includeCatalog":true,"minimumIntervalMilliseconds":500})
 }
 fn read_catalog(mut source: Source) -> io::Result<Snapshot> {
     let end = Instant::now() + Duration::from_secs(25);
@@ -231,7 +242,26 @@ mod tests {
     #[test]
     #[ignore = "requires an installed OneBoxSvc in the current user session"]
     fn running_service_catalog() {
-        let snapshot = catalog().unwrap();
+        // Reproduce opening settings while the panel is recording its own selection.
+        let monitor = monitor();
+        let catalog_stream = preview();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let ready = |stream: &Subscription| loop {
+            let value = stream
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Some(snapshot) = value
+                && snapshot.ready
+            {
+                break snapshot;
+            }
+        };
+        let selected = ready(&monitor);
+        assert!(!selected.catalog_included);
+        let snapshot = ready(&catalog_stream);
+        assert!(snapshot.catalog_included);
+        assert!(ready(&catalog_stream).catalog_included);
         assert!(!snapshot.sensors.is_empty());
         assert!(
             snapshot

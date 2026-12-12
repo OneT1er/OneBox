@@ -345,7 +345,7 @@ impl Editor {
         if f.over(w - 36., 4., 32., 32.) {
             windows_ui::close(f.hwnd);
         } else if f.over(w - 68., 4., 32., 32.) {
-            if crate::translate::settings(f.hwnd)? {
+            if crate::settings::translation(f.hwnd)? {
                 self.from = language(FROM);
                 self.to = language(TO);
                 self.status = "已保存设置".into();

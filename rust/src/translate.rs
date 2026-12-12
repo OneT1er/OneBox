@@ -1,8 +1,5 @@
 //! Baidu AI translation, with the same DPAPI envelope and payloads as the .NET client.
-use crate::{
-    input::{self, Field},
-    prefs, storage,
-};
+use crate::{prefs, settings::translation as settings, storage};
 use serde_json::{Value, json};
 use std::{
     ptr,
@@ -32,7 +29,7 @@ pub fn protect(key: &str) -> Result<String> {
     let bytes = storage::protect(key.as_bytes(), ENTROPY)?;
     Ok(format!("DP1:{}", storage::encode(&bytes)?))
 }
-fn unprotect(stored: &str) -> Result<String> {
+pub fn unprotect(stored: &str) -> Result<String> {
     let Some(value) = stored.strip_prefix("DP1:") else {
         return Ok(stored.to_owned());
     };
@@ -46,37 +43,6 @@ fn pref(key: &str, default: &str) -> String {
 }
 pub fn key_valid(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
-}
-pub fn settings(owner: HWND) -> Result<bool> {
-    let (app, instruction) = (pref("AppId", ""), pref("Instruction", ""));
-    let (from, to) = (pref("From", "auto"), pref("To", "zh"));
-    let fields = [
-        Field::text("百度翻译 App ID（可选）", &app),
-        Field {
-            secret: true,
-            ..Field::text("API Key（留空保留已保存的密钥）", "")
-        },
-        Field::text("源语言代码（自动检测为 auto）", &from),
-        Field::text("目标语言代码（如 zh、en、jp）", &to),
-        Field {
-            lines: 2,
-            ..Field::text("翻译指令（可选）", &instruction)
-        },
-    ];
-    let Some(v) = input::ask(owner, "OneBox · 百度翻译", &fields, "保存")? else {
-        return Ok(false);
-    };
-    let key = v[1].trim();
-    if !key.is_empty() {
-        if !key_valid(key) {
-            return Err(Error::new(E_INVALIDARG, "API Key 格式错误"));
-        }
-        prefs::set("Translate.Key", protect(key)?)?;
-    }
-    for (name, i) in [("AppId", 0), ("From", 2), ("To", 3), ("Instruction", 4)] {
-        prefs::set(&format!("Translate.{name}"), v[i].trim())?;
-    }
-    Ok(true)
 }
 pub fn show(owner: HWND, result: Outcome) -> Result<()> {
     let output = match result {

@@ -125,6 +125,8 @@ impl Drop for Surface {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
+    Hint,
+    Key,
     Paragraph,
     Label,
     Heading,
@@ -145,6 +147,7 @@ pub struct Canvas {
     icons: HashMap<String, Option<ID2D1Bitmap>>,
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
+    writer: IDWriteFactory,
     fonts: HashMap<(Font, Align), IDWriteTextFormat>,
     surface: Surface,
 }
@@ -171,6 +174,8 @@ impl Canvas {
             );
             for (font, em, bold) in [
                 (Font::Paragraph, 13., false),
+                (Font::Hint, 11., false),
+                (Font::Key, 11., false),
                 (Font::Label, 12., false),
                 (Font::Heading, 12., true),
                 (Font::Number, 17., true),
@@ -183,7 +188,9 @@ impl Canvas {
                     (Align::Right, DWRITE_TEXT_ALIGNMENT_TRAILING),
                     (Align::Center, DWRITE_TEXT_ALIGNMENT_CENTER),
                 ] {
-                    let family = if font == Font::Icon {
+                    let family = if font == Font::Key {
+                        w!("Consolas")
+                    } else if font == Font::Icon {
                         w!("Segoe MDL2 Assets")
                     } else {
                         windows::core::PCWSTR(preferred.as_ptr())
@@ -203,7 +210,7 @@ impl Canvas {
                         w!("zh-CN"),
                     )?;
                     fmt.SetTextAlignment(style)?;
-                    if font == Font::Paragraph {
+                    if matches!(font, Font::Paragraph | Font::Hint) {
                         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
                         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
                     } else {
@@ -227,6 +234,7 @@ impl Canvas {
                 symbols: crate::symbols::Symbols::new(&factory)?,
                 target,
                 brush,
+                writer,
                 fonts,
                 icons: HashMap::new(),
                 surface: Surface::new(size)?,
@@ -374,6 +382,13 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
+    pub fn dim(&self, bounds: Rect, rgb: u32) {
+        unsafe {
+            self.brush.SetOpacity(0.48);
+            self.fill(bounds, 6., rgb);
+            self.brush.SetOpacity(1.);
+        }
+    }
     pub fn fill(&self, bounds: Rect, radius: f32, rgb: u32) {
         unsafe {
             self.brush.SetColor(&color(rgb));
@@ -399,6 +414,44 @@ impl Canvas {
                 &self.brush,
                 width,
                 None,
+            );
+        }
+    }
+    pub fn measure(&self, text: &str, style: Font, width: f32) -> (f32, f32) {
+        unsafe {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if let Ok(layout) = self.writer.CreateTextLayout(
+                &text.encode_utf16().collect::<Vec<_>>(),
+                &self.fonts[&(style, Align::Left)],
+                width,
+                8192.,
+            ) {
+                let _ = layout.GetMetrics(&mut metrics);
+            }
+            (metrics.width.ceil(), metrics.height.ceil())
+        }
+    }
+    pub fn sample(&self, text: &str, area: Rect, family: &str, rgb: u32) {
+        unsafe {
+            let Ok(fmt) = self.writer.CreateTextFormat(
+                &windows::core::HSTRING::from(family),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.,
+                w!("zh-CN"),
+            ) else {
+                return;
+            };
+            self.brush.SetColor(&color(rgb));
+            self.target.DrawText(
+                &text.encode_utf16().collect::<Vec<_>>(),
+                &fmt,
+                &area,
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
             );
         }
     }

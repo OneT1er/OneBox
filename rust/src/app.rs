@@ -27,13 +27,13 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{GUID, HSTRING, Result, w},
+    core::{GUID, Result, w},
 };
 
 enum Event {
     Dropped(Vec<String>),
     StudioOptions,
-    Applied(Vec<String>),
+    Settings(crate::settings::Notification),
     Screenshot(screenshot::Report),
     Region(Result<Option<Vec<u8>>>),
     Translated(translate::Outcome),
@@ -50,8 +50,8 @@ enum Command {
     Hidden,
     HideDevice(String, bool),
     DeviceShortcut(String),
+    ClearDeviceKey(String),
     Region,
-    TranslateSettings,
     Translate,
     TranslateText,
     TranslateImage,
@@ -92,6 +92,7 @@ pub struct App {
     audio: Option<audio::Audio>,
     tray: Option<Tray>,
     keys: Hotkeys,
+    outputs: Vec<audio::Device>,
     activate: Option<HANDLE>,
     clipboard: Option<clipboard::HistoryWorker>,
     translating: bool,
@@ -136,7 +137,11 @@ impl App {
         } else {
             None
         };
-        let sensors = (view.temp && with_service).then(service::monitor);
+        let sensors = if smoke.is_some() {
+            with_service.then(service::preview)
+        } else {
+            (view.temp && with_service).then(service::monitor)
+        };
         if view.mem && with_service {
             let tx = sender.clone();
             thread::spawn(move || {
@@ -157,7 +162,8 @@ impl App {
             hits: vec![],
             audio,
             tray: None,
-            keys: Hotkeys::default(),
+            keys: Hotkeys,
+            outputs: Vec::new(),
             activate: None,
             clipboard: None,
             translating: false,
@@ -185,6 +191,10 @@ impl App {
 
     pub fn init(&mut self) -> Result<()> {
         if self.smoke.is_none() {
+            let sender = self.sender.clone();
+            crate::settings::attach(self.hwnd, move |action| {
+                let _ = sender.send(Event::Settings(action));
+            });
             self.updates.start(false);
             if let Some(studio) = &self.view.studio {
                 studio.borrow_mut().initialize();
@@ -354,13 +364,19 @@ impl App {
                 self.audio = audio::Audio::new().ok();
             }
             if let Some(audio) = &mut self.audio {
-                self.view.devices = audio.refresh().unwrap_or_default();
+                self.outputs = audio.all_devices().unwrap_or_default();
+                self.view.devices = self
+                    .outputs
+                    .iter()
+                    .filter(|d| !prefs::hidden(&d.name))
+                    .cloned()
+                    .collect();
             }
         }
         if self.smoke.is_none()
             && !self
                 .keys
-                .refresh(self.hwnd, &self.view.devices, self.view.studio.as_ref())
+                .refresh(self.hwnd, &self.outputs, self.view.studio.as_ref())
         {
             self.note("部分热键已被占用");
         }
@@ -496,6 +512,7 @@ impl App {
             next.cache = self.view.cache;
         }
         if !next.audio {
+            self.outputs.clear();
             self.audio = None;
         }
         self.view = next;
@@ -572,7 +589,7 @@ impl App {
             if keys
                 && !self
                     .keys
-                    .refresh(self.hwnd, &self.view.devices, self.view.studio.as_ref())
+                    .refresh(self.hwnd, &self.outputs, self.view.studio.as_ref())
             {
                 self.note("部分热键已被占用");
             }
@@ -601,8 +618,16 @@ impl App {
                         self.error(e);
                     }
                 }
-                Event::Applied(keys) => {
-                    if let Err(e) = self.apply_settings(&keys) {
+                Event::Settings(action) => {
+                    use crate::settings::Notification;
+                    let result = match action {
+                        Notification::Apply(keys) => self.apply_settings(&keys),
+                        Notification::CheckUpdate => self.command(Command::CheckUpdate),
+                        Notification::ClearHistory => {
+                            clipboard::HistoryWorker::clear(self.clipboard.as_ref())
+                        }
+                    };
+                    if let Err(e) = result {
                         self.error(e)
                     }
                 }
@@ -774,7 +799,7 @@ impl App {
         crate::chart::preview(&dir.join("chart.bmp"), self.history.data.clone())?;
         crate::toast::preview(dir)?;
         crate::text_window::preview(self.hwnd, dir)?;
-        crate::settings::preview(dir)?;
+        crate::settings::preview(dir, self.view.snapshot.clone())?;
         crate::desktop::menu::preview(dir)?;
         crate::studio::window::preview(dir)?;
         clipboard::preview(self.hwnd, dir)?;
@@ -831,6 +856,13 @@ impl App {
                     false,
                     Command::DeviceShortcut(device.name.clone()),
                 )?;
+                if device.hotkey.is_some_and(|k| k != 0) {
+                    menu.item(
+                        "清除快捷键",
+                        false,
+                        Command::ClearDeviceKey(device.name.clone()),
+                    )?;
+                }
                 menu.item(
                     "隐藏设备",
                     false,
@@ -849,7 +881,7 @@ impl App {
                 )?;
                 menu.item("翻译剪贴板图片", false, Command::TranslateImage)?;
                 menu.separator()?;
-                menu.item("百度翻译设置…", false, Command::TranslateSettings)?;
+                menu.item("百度翻译设置…", false, Command::Settings(3))?;
             }
             Action::Power => {
                 for plan in &self.view.plans {
@@ -870,34 +902,7 @@ impl App {
                 menu.item("声音设置", false, Command::SoundOptions)?;
                 menu.item("刷新设备", false, Command::Refresh)?;
             }
-            Action::Monitor => {
-                let mut text = String::new();
-                if let Some(snapshot) = &self.view.snapshot {
-                    for metric in &snapshot.metrics {
-                        let value = metric
-                            .value
-                            .map_or("--".to_owned(), |v| format!("{v:.1} {}", metric.unit));
-                        let name = if metric.name.is_empty() {
-                            &metric.key
-                        } else {
-                            &metric.name
-                        };
-                        text.push_str(&format!("{name}    {value}\n"));
-                    }
-                }
-                if text.is_empty() {
-                    text = "暂未收到传感器数据，请检查 OneBox 服务及监控配置。".into();
-                }
-                unsafe {
-                    MessageBoxW(
-                        Some(self.hwnd),
-                        &HSTRING::from(text),
-                        w!("OneBox · 硬件监控"),
-                        MB_OK,
-                    );
-                }
-                return Ok(());
-            }
+            Action::Monitor => return self.command(Command::Settings(6)),
             Action::Clean => {
                 let flags = machine::saved_flags();
                 for (i, (_, name)) in machine::CLEAN_KEYS.iter().enumerate() {
@@ -937,7 +942,7 @@ impl App {
                 }
                 if prefs::module("Translate") {
                     menu.item("文本翻译…", false, Command::Translate)?;
-                    menu.item("百度翻译设置…", false, Command::TranslateSettings)?;
+                    menu.item("百度翻译设置…", false, Command::Settings(3))?;
                 }
                 if self.view.mem {
                     menu.item("清理内存", false, Command::Clean)?;
@@ -982,21 +987,38 @@ impl App {
                     })?;
                 }
             }
-            Command::Settings(tab) => {
-                let sender = self.sender.clone();
-                crate::settings::open(self.hwnd, tab, move |keys| {
-                    let _ = sender.send(Event::Applied(keys));
-                })?;
-            }
+            Command::Settings(tab) => crate::settings::open(self.hwnd, tab)?,
             Command::CheckUpdate => {
                 self.updates.start(true);
                 self.note("正在检查更新…");
             }
             Command::Startup => prefs::startup(!prefs::starts())?,
+            Command::ClearDeviceKey(name) => {
+                prefs::set_device(&name, "hotkey", 0)?;
+                self.refresh_slow();
+            }
             Command::DeviceShortcut(name) => {
                 let current = prefs::device_key(&name).unwrap_or_default();
-                if let Some(v) = crate::input::shortcut(self.hwnd, current, true)? {
+                if let Some(v) =
+                    crate::input::shortcut(self.hwnd, current, crate::input::Shortcut::Device)?
+                {
+                    if keys::assigned_command(v)
+                        || crate::studio::config::Config::load()
+                            .sound_effects
+                            .iter()
+                            .any(|s| s.hotkey == v)
+                    {
+                        return Err(windows::core::Error::new(
+                            E_INVALIDARG,
+                            "该快捷键已被其他功能使用",
+                        ));
+                    }
                     prefs::set_device(&name, "hotkey", v)?;
+                    for (other, key) in prefs::device_bindings() {
+                        if other != name && key == v {
+                            prefs::set_device(&other, "hotkey", 0)?;
+                        }
+                    }
                     self.refresh_slow();
                 }
             }
@@ -1041,9 +1063,6 @@ impl App {
                 } else {
                     self.note("剪贴板历史不可用")
                 }
-            }
-            Command::TranslateSettings => {
-                translate::settings(self.hwnd)?;
             }
             Command::Translate => crate::text_window::open(self.hwnd, None)?,
             Command::TranslateText => match clipboard::read_text() {
@@ -1146,7 +1165,7 @@ impl App {
                 self.command(Command::Plan(list[i].id))?;
             }
             n if (FIRST_DEVICE..FIRST_DEVICE + 256).contains(&n) => {
-                if let Some(dev) = self.view.devices.get((n - FIRST_DEVICE) as usize) {
+                if let Some(dev) = self.outputs.get((n - FIRST_DEVICE) as usize) {
                     self.command(Command::Device(dev.id.clone()))?;
                 }
             }
@@ -1386,7 +1405,6 @@ impl App {
             }
             WM_HOTKEY if self.keys.registered(wp.0 as i32, lp) => self.hotkey(wp.0 as i32)?,
             SHOW_MESSAGE => self.show(),
-            crate::settings::UPDATE_MESSAGE => self.command(Command::CheckUpdate)?,
             TRAY_MESSAGE => match lp.0 as u32 {
                 WM_LBUTTONUP => self.show(),
                 WM_MBUTTONUP if self.view.mem => self.clean(false),

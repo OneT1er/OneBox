@@ -47,7 +47,7 @@ $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
 Push-Location -LiteralPath $root
 try {
     # Keep prerelease installation metadata independent of the stable OneBox app.
-    & $dotnet tool run vpk -- pack --packId OneBox.RustPreview --packVersion "$version-rust.1" --packDir $stage --mainExe OneBox.exe --runtime win-x64 --framework net10-x64 --packAuthors OneT1er --packTitle 'OneBox Rust Preview' --icon "$package\OneBox.ico" --channel rust-preview --outputDir $dist --yes
+    & $dotnet tool run vpk -- pack --packId OneBox.RustPreview --packVersion "$version-rust.2" --packDir $stage --mainExe OneBox.exe --runtime win-x64 --framework net10-x64 --packAuthors OneT1er --packTitle 'OneBox Rust Preview' --icon "$package\OneBox.ico" --channel rust-preview --outputDir $dist --yes
     if ($LASTEXITCODE) { throw 'Velopack packaging failed' }
 } finally { Pop-Location }
 Add-Type -AssemblyName System.IO.Compression.FileSystem

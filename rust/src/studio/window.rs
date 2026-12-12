@@ -653,6 +653,9 @@ impl Window {
         let mut menu = Popup::new()?;
         menu.item("音量…", false, 0)?;
         menu.item("快捷键…", false, 1)?;
+        if sound.hotkey != 0 {
+            menu.item("清除快捷键", false, 3)?;
+        }
         menu.item("移除音效", false, 2)?;
         match menu.pick(hwnd) {
             Some(0) => {
@@ -674,8 +677,12 @@ impl Window {
                 }
             }
             Some(1) => {
-                if let Some(key) = input::shortcut(hwnd, sound.hotkey, true)? {
+                if let Some(key) = input::shortcut(hwnd, sound.hotkey, input::Shortcut::Sound)? {
                     if !valid_key(key)
+                        || desktop::keys::assigned_command(key)
+                        || crate::prefs::device_bindings()
+                            .iter()
+                            .any(|(_, v)| *v == key)
                         || key == STOP
                         || (key != 0
                             && config
@@ -691,6 +698,10 @@ impl Window {
                         .edit(|s| s.sound_effects[i].hotkey = key)?;
                 }
             }
+            Some(3) => self
+                .shared
+                .borrow_mut()
+                .edit(|s| s.sound_effects[i].hotkey = 0)?,
             Some(2) => self.shared.borrow_mut().edit(|s| {
                 s.sound_effects.remove(i);
             })?,

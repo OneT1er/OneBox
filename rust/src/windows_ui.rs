@@ -173,6 +173,9 @@ impl Frame {
 pub trait Content {
     fn draw(&mut self, c: &Canvas, frame: Frame);
     fn click(&mut self, frame: Frame) -> Result<()>;
+    fn key(&mut self, _frame: Frame, _key: u32) -> bool {
+        false
+    }
     fn refresh(&mut self) {}
     fn draggable_title(&self, _frame: Frame) -> bool {
         true
@@ -255,6 +258,11 @@ pub fn open(
                         pos.top = origin.y;
                         content.refresh();
                     }
+                    WM_KEYDOWN | WM_SYSKEYDOWN if content.key(frame, wp.0 as u32) => {
+                        if !IsWindow(Some(hwnd)).as_bool() {
+                            return Some(LRESULT(0));
+                        }
+                    }
                     WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => {
                         close(hwnd);
                         return Some(LRESULT(0));
@@ -298,6 +306,9 @@ pub fn open(
                                     w!("OneBox"),
                                     MB_ICONWARNING,
                                 );
+                            }
+                            if !IsWindow(Some(hwnd)).as_bool() {
+                                return Some(LRESULT(0));
                             }
                             if content.dragging() {
                                 SetCapture(hwnd);
@@ -350,4 +361,42 @@ pub fn open(
         let _ = SetForegroundWindow(hwnd);
     }
     Ok(hwnd)
+}
+
+pub fn modal(
+    owner: HWND,
+    title: &str,
+    w: f32,
+    h: f32,
+    content: impl Content + 'static,
+) -> Result<()> {
+    let child = open(owner, title, w, h, content)?;
+    unsafe {
+        let _ = EnableWindow(owner, false);
+        SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner.0 as isize);
+        let _ = SetForegroundWindow(child);
+        let mut message = MSG::default();
+        let result = loop {
+            if !IsWindow(Some(child)).as_bool() {
+                break Ok(());
+            }
+            match GetMessageW(&mut message, None, 0, 0).0 {
+                -1 => break Err(Error::from_thread()),
+                0 => {
+                    PostQuitMessage(message.wParam.0 as i32);
+                    break Ok(());
+                }
+                _ => {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+        };
+        if IsWindow(Some(child)).as_bool() {
+            close(child);
+        }
+        let _ = EnableWindow(owner, true);
+        let _ = SetForegroundWindow(owner);
+        result
+    }
 }

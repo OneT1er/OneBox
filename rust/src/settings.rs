@@ -1,21 +1,25 @@
-//! Settings tabs follow SettingsDialog's navigation order. Draft preferences
-//! are committed only on OK. Cancel and close never apply the draft.
+//! Each page saves its own fields on OK. Metric list and pin commands take
+//! effect immediately, just like the original SettingsDialog.
+mod pages;
+mod performance;
+mod picker;
+use crate::drawing::Rect;
 use crate::{
     desktop::{self, Popup},
     drawing::{Align::*, Canvas, Font::*, rect},
-    input::{self, Field},
-    launcher, machine, prefs, service, translate,
+    input, launcher, machine, prefs, service, translate,
     windows_ui::{self, Content, Frame},
     wire::Snapshot,
 };
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::mpsc::{self, Receiver},
-    thread,
-};
+use std::collections::{BTreeMap, HashSet};
+use std::{cell::RefCell, rc::Rc};
 use windows::{
     Win32::Foundation::*,
     core::{Error, Result},
+};
+use windows::{
+    Win32::UI::WindowsAndMessaging::*,
+    core::{HSTRING, w},
 };
 const TABS: [&str; 9] = [
     "常规",
@@ -34,7 +38,11 @@ const SOFT: u32 = 0xa9a6c4;
 const CARD: u32 = 0x211e2c;
 const PRIMARY: u32 = 0x8e8cd8;
 const STUDIO: &str = "AudioStudio.Settings";
-pub const UPDATE_MESSAGE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 14;
+pub enum Notification {
+    Apply(Vec<String>),
+    ClearHistory,
+    CheckUpdate,
+}
 const METRICS: &str = "Monitor.Metrics";
 
 #[derive(Clone, Copy)]
@@ -50,8 +58,8 @@ enum Kind {
     Path,
     Shortcut,
     Corner,
-    Add,
-    Metric(usize),
+    ClearHistory,
+    PreviewToast,
     Link(&'static str),
 }
 use Kind::*;
@@ -68,13 +76,6 @@ impl Row {
             key: key.into(),
             kind,
             default: default.to_string(),
-        }
-    }
-    fn height(&self) -> f32 {
-        if matches!(self.kind, Caption) {
-            30.
-        } else {
-            44.
         }
     }
 }
@@ -136,33 +137,29 @@ fn page(index: usize) -> Vec<Row> {
                 number("占用率达到", "AutoCleanThreshold", (1, 100), "%", 80),
                 toggle("定时清理", "AutoCleanByTime", true),
                 number("清理间隔", "AutoCleanMinutes", (1, 525600), "分钟", 30),
-                toggle(
-                    "自动清理时允许可能卡顿的项目",
-                    "AutoCleanAllowFreezes",
-                    false,
-                ),
+                toggle("自动清理时允许危险项", "AutoCleanAllowFreezes", false),
                 caption("要清理的内存区域"),
             ];
-            for (i, (key, name)) in machine::CLEAN_KEYS.iter().enumerate() {
+            for i in [0, 1, 4, 3, 2, 5, 6, 7] {
+                let (key, name) = machine::CLEAN_KEYS[i];
                 let safe = machine::DISRUPTIVE & (1 << i) == 0;
-                let label = if safe {
-                    name.to_string()
-                } else {
-                    format!("{name}（可能卡顿）")
+                let label = match i {
+                    2 => "已修改页列表",
+                    7 => "合并相同内存页",
+                    _ => name,
                 };
-                rows.push(toggle(&label, &format!("Clean.{key}"), safe));
+                rows.push(toggle(label, &format!("Clean.{key}"), safe));
             }
             rows
         }
         3 => vec![
-            caption("百度翻译"),
-            Row::new("App ID", "Translate.AppId", Text, ""),
+            caption("百度大模型翻译 API"),
             Row::new("API Key", "Translate.Key", Secret, ""),
-            Row::new("翻译指令", "Translate.Instruction", Text, ""),
-            caption("图片翻译"),
-            shortcut("框选图片翻译", "Screenshot.ImageTranslateHotkey"),
-            caption("文本翻译"),
+            Row::new("APPID（可选）", "Translate.AppId", Text, ""),
+            Row::new("翻译指令（可选）", "Translate.Instruction", Text, ""),
+            caption("快捷键"),
             Row::new("翻译剪贴板文本", "", ReadOnly, "Ctrl+Shift+T"),
+            shortcut("框选图片翻译", "Screenshot.ImageTranslateHotkey"),
         ],
         4 => vec![
             caption("基本"),
@@ -183,6 +180,7 @@ fn page(index: usize) -> Vec<Row> {
                 "Screenshot.ToastExcludeFromCapture",
                 true,
             ),
+            Row::new("", "", PreviewToast, "预览通知"),
             caption("游戏截图"),
             toggle("启用 Game Bar 截图回退", "Screenshot.GameBarEnabled", false),
             Row::new("截图读取位置", "Screenshot.GameBarDir", Path, ""),
@@ -200,20 +198,15 @@ fn page(index: usize) -> Vec<Row> {
             ),
         ],
         5 => vec![
-            caption("剪贴板历史"),
             shortcut("打开剪贴板历史", "Clipboard.Hotkey"),
+            Row::new("保留最近 20 条", "", ClearHistory, "清空历史"),
         ],
         6 => vec![
-            caption("刷新和温度阈值"),
             number("刷新间隔", "Temp.IntervalMs", (500, 60000), "ms", 1000),
-            number("高温警告", "Temp.WarnC", (1, 300), "°C", 80),
-            number("超高温", "Temp.CriticalC", (1, 300), "°C", 95),
-            toggle("显示性能趋势入口", "Perf.ShowChart", true),
-            caption("监控指标"),
-            Row::new("添加传感器", "", Add, "＋ 添加"),
+            number("高温警告", "Temp.WarnC", (1, i32::MAX as u32), "°C", 80),
+            number("超高温", "Temp.CriticalC", (1, i32::MAX as u32), "°C", 95),
         ],
         7 => vec![
-            caption("启动"),
             toggle("OneBox 启动后自动共享", STUDIO, false),
             caption("全局快捷键"),
             shortcut("切换降噪", "AudioStudio.Hotkey.Denoise"),
@@ -223,37 +216,66 @@ fn page(index: usize) -> Vec<Row> {
             shortcut("切换监听", "AudioStudio.Hotkey.Monitor"),
         ],
         _ => vec![
-            caption("OneBox"),
+            Row::new("", "", CheckUpdate, "检查更新"),
             Row::new(
-                "版本",
                 "",
-                ReadOnly,
-                concat!("v", env!("CARGO_PKG_VERSION"), " · Rust 开发版"),
-            ),
-            Row::new("作者", "", ReadOnly, "OneT1er"),
-            Row::new("软件更新", "", CheckUpdate, "检查更新"),
-            Row::new(
-                "项目主页",
                 "",
                 Link("https://github.com/OneT1er/OneBox"),
-                "GitHub ↗",
-            ),
-            Row::new(
-                "更新日志",
-                "",
-                Link("https://github.com/OneT1er/OneBox/releases"),
-                "查看发布记录 ↗",
-            ),
-            Row::new(
-                "问题反馈",
-                "",
-                Link("https://github.com/OneT1er/OneBox/issues"),
-                "提交反馈 ↗",
+                "GitHub 主页",
             ),
         ],
     }
 }
 
+const PINNED: &str = "Metrics.Pinned";
+const TOP: f32 = 44.;
+const BOTTOM: f32 = 640.;
+const WIDTH: f32 = 386.;
+const LEFT: f32 = 156.;
+const RAISED: u32 = 0x2b2839;
+const BG: u32 = 0x17151f;
+const BORDER: u32 = 0x39354b;
+const DISABLED: u32 = 0x827e9b;
+const WARN: u32 = 0xffb875;
+const DANGER: u32 = 0xff818c;
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Op {
+    Field(usize),
+    Browse(usize),
+    Clear(usize),
+    Reveal,
+    Filter(usize),
+    Group(usize),
+    Pin(usize),
+    More(usize),
+    Add,
+    Expand(usize),
+    Corner(usize),
+    Auto,
+    Slider,
+}
+#[derive(Default)]
+struct Catalog {
+    stream: Option<service::Subscription>,
+    snapshot: Option<Snapshot>,
+    loading: bool,
+}
+impl Catalog {
+    fn refresh(&mut self) {
+        while let Some(update) = self
+            .stream
+            .as_ref()
+            .and_then(|stream| stream.try_recv().ok())
+        {
+            if update.as_ref().is_some_and(|s| !s.ready) {
+                continue;
+            }
+            self.snapshot = update;
+            self.loading = false;
+        }
+    }
+}
+type Live = Rc<RefCell<Catalog>>;
 struct Settings {
     owner: HWND,
     tab: usize,
@@ -261,10 +283,19 @@ struct Settings {
     current: BTreeMap<String, String>,
     changes: BTreeMap<String, String>,
     scroll: f32,
-    catalog: Option<Receiver<Option<Snapshot>>>,
-    snapshot: Option<Snapshot>,
-    loading: bool,
-    saved: Box<dyn Fn(Vec<String>)>,
+    live: Live,
+    groups: performance::Groups,
+    hits: Vec<(Rect, Op)>,
+    extent: f32,
+    reveal: bool,
+    expanded: [bool; 2],
+    dragging: bool,
+    scroll_grab: Option<f32>,
+    pct: u32,
+    preview: bool,
+    installed: bool,
+    notify: Box<dyn Fn(Notification)>,
+    accepted: Rc<std::cell::Cell<bool>>,
 }
 fn invalid(msg: &str) -> Error {
     Error::new(E_INVALIDARG, msg)
@@ -313,17 +344,26 @@ fn draft_input(kind: Kind, value: &str) -> Result<String> {
     }
 }
 impl Settings {
-    fn new(tab: usize, saved: impl Fn(Vec<String>) + 'static) -> Self {
+    fn new(tab: usize, saved: impl Fn(Notification) + 'static) -> Self {
         let mut s = Self {
             tab,
             rows: vec![],
             current: BTreeMap::new(),
             changes: BTreeMap::new(),
             scroll: 0.,
-            catalog: None,
-            snapshot: None,
-            loading: false,
-            saved: Box::new(saved),
+            live: Default::default(),
+            groups: Default::default(),
+            hits: vec![],
+            extent: 0.,
+            reveal: false,
+            expanded: [false; 2],
+            dragging: false,
+            scroll_grab: None,
+            pct: 100,
+            preview: false,
+            installed: prefs::installed(),
+            notify: Box::new(saved),
+            accepted: Default::default(),
             owner: HWND::default(),
         };
         s.switch(tab);
@@ -345,7 +385,12 @@ impl Settings {
     fn switch(&mut self, tab: usize) {
         self.tab = tab;
         self.scroll = 0.;
+        self.scroll_grab = None;
         self.rows = page(tab);
+        self.reveal = false;
+        self.extent = 0.;
+        self.hits.clear();
+        self.live = Default::default();
         for row in &self.rows {
             if row.key.is_empty() {
                 continue;
@@ -358,13 +403,21 @@ impl Settings {
                         as u8)
                         .to_string();
                 }
-                if matches!(row.kind, Secret) {
-                    return if prefs::get(&row.key).is_some_and(|v| !v.is_empty()) {
-                        "••••••••"
-                    } else {
-                        ""
+                if self.preview
+                    && matches!(row.kind, Secret | Path | Text)
+                    && row.key != "App.FontFamily"
+                {
+                    return String::new();
+                }
+                if matches!(row.kind, Path) {
+                    let path = match row.key.as_str() {
+                        "Screenshot.RootDir" => crate::capture::root(),
+                        "Screenshot.ExternalTakeoverDir" => crate::screenshot::external_folder(),
+                        _ => crate::screenshot::game_folder(),
+                    };
+                    if let Ok(path) = path {
+                        return path.to_string_lossy().into_owned();
                     }
-                    .into();
                 }
                 prefs::get(&row.key).unwrap_or_else(|| row.default.clone())
             });
@@ -383,474 +436,492 @@ impl Settings {
             self.current
                 .entry("Metrics.Pinned".into())
                 .or_insert_with(|| prefs::get("Metrics.Pinned").unwrap_or(defaults));
-            self.sync_rows();
-            if self.catalog.is_none() && self.snapshot.is_none() {
-                let (tx, rx) = mpsc::channel();
-                self.catalog = Some(rx);
-                self.loading = true;
-                thread::spawn(move || {
-                    let _ = tx.send(service::catalog().ok());
-                });
+            self.groups = Default::default();
+            if !self.preview {
+                self.live = Rc::new(RefCell::new(Catalog {
+                    stream: Some(service::preview()),
+                    snapshot: None,
+                    loading: true,
+                }));
             }
+        } else if tab == 0
+            && let Ok(v) = self.read("WindowScale.Factor").parse::<f32>()
+            && (0.8..=2.).contains(&v)
+        {
+            self.pct = (v * 100.).round() as u32;
         }
     }
-    fn sync_rows(&mut self) {
-        self.rows.retain(|row| !matches!(row.kind, Metric(_)));
-        for (i, key) in metrics(self.read(METRICS)).iter().enumerate() {
-            let pinned = self.read("Metrics.Pinned").split(',').any(|s| s == key);
-            let prefix = if pinned { "●  " } else { "" };
-            let name = format!("{prefix}{}", present_metric(key));
-            let value = self
-                .snapshot
-                .as_ref()
-                .and_then(|s| {
-                    s.metrics
-                        .iter()
-                        .find(|m| crate::history::matches(key, &m.key))
-                })
-                .and_then(|m| m.value.map(|v| format!("{v:.0} {}   ···", m.unit)))
-                .unwrap_or_else(|| "···".into());
-            self.rows.push(Row::new(&name, "", Metric(i), value));
-        }
-        self.scroll = self.scroll.min(self.limit());
-    }
-    fn add(&mut self, hwnd: HWND) -> Result<()> {
-        let Some(snapshot) = &self.snapshot else {
-            return Err(invalid(if self.loading {
-                "正在读取传感器目录"
-            } else {
-                "传感器目录不可用，请检查 OneBox 服务"
-            }));
-        };
-        let mut selected = metrics(self.read(METRICS));
-        let mut groups = std::collections::BTreeSet::new();
-        for s in &snapshot.sensors {
-            groups.insert((&s.hardware_name, &s.sensor_type));
-        }
-        let mut menu = Popup::new()?;
-        for (hw, kind) in groups {
-            let name = match kind.as_str() {
-                "Temperature" => "温度",
-                "Fan" => "风扇",
-                "Control" => "控制",
-                _ => kind,
-            };
-            menu.item(&format!("{hw} · {name}"), false, (hw, kind))?;
-        }
-        let Some((hw, kind)) = menu.pick(hwnd) else {
+
+    fn check_key(&self, key: &str, value: u32) -> Result<()> {
+        if value == 0 {
             return Ok(());
-        };
-        let mut menu = Popup::new()?;
-        for s in snapshot
-            .sensors
-            .iter()
-            .filter(|s| &s.hardware_name == hw && &s.sensor_type == kind)
-        {
-            let id = format!("{kind}|{hw}|{}", s.sensor_name);
-            let on = selected.iter().any(|v| crate::history::matches(v, &id));
-            let key = snapshot
-                .metrics
-                .iter()
-                .find(|m| crate::history::matches(&m.key, &id))
-                .map(|m| m.key.clone())
-                .unwrap_or_else(|| format!("{id}|{}|def", s.sensor_name));
-            menu.item(&s.sensor_name, on, key)?;
         }
-        if let Some(key) = menu.pick(hwnd)
-            && !selected.iter().any(|s| crate::history::matches(&key, s))
-        {
-            selected.push(key);
-            self.put(METRICS, selected.join(";"));
-            self.sync_rows();
+        if value == desktop::keys::TRANSLATE_KEY || value == crate::studio::config::STOP {
+            return Err(invalid("该组合已用于翻译或停止音效"));
         }
-        Ok(())
-    }
-    fn edit_metric(&mut self, hwnd: HWND, i: usize) -> Result<()> {
-        let mut selected = metrics(self.read(METRICS));
-        let old = selected[i].clone();
-        let mut pins: Vec<_> = self
-            .read("Metrics.Pinned")
-            .split(',')
-            .filter(|k| !k.is_empty())
-            .map(str::to_owned)
-            .collect();
-        let pinned = pins.contains(&old);
-        let mut menu = Popup::new()?;
-        menu.item("精简态显示", pinned, 0)?;
-        menu.item("编辑名称和图标…", false, 1)?;
-        if i > 0 {
-            menu.item("上移", false, 2)?
-        }
-        if i + 1 < selected.len() {
-            menu.item("下移", false, 3)?
-        }
-        menu.item("移除", false, 4)?;
-        match menu.pick(hwnd) {
-            Some(0) => {
-                if pinned {
-                    pins.retain(|s| s != &old)
-                } else {
-                    pins.push(old.clone())
-                }
-            }
-            Some(1) => {
-                let mut parts: Vec<_> = old.split('|').map(str::to_owned).collect();
-                parts.resize(5, String::new());
-                let Some(v) = input::ask(
-                    hwnd,
-                    "编辑监控指标",
-                    &[
-                        Field::text("显示名称", present_metric(&old)),
-                        Field::text("图标名称", &parts[4]),
-                    ],
-                    "确定",
-                )?
-                else {
-                    return Ok(());
-                };
-                if v[0].trim().is_empty()
-                    || v.iter().any(|s| s.contains(['|', ';', ',', '\n', '\r']))
+        for tab in [1, 3, 4, 5, 7] {
+            for r in page(tab) {
+                if !matches!(r.kind, Shortcut)
+                    || r.key == key
+                    || r.key == "Screenshot.GameBarHotkey"
                 {
-                    return Err(invalid("名称或图标包含无效字符"));
+                    continue;
                 }
-                parts[3] = v[0].clone();
-                parts[4] = v[1].clone();
-                selected[i] = parts.join("|");
-                for p in &mut pins {
-                    if p == &old {
-                        p.clone_from(&selected[i]);
-                    }
+                let used = (self.tab == tab)
+                    .then(|| self.changes.get(&r.key).cloned())
+                    .flatten()
+                    .or_else(|| prefs::get(&r.key))
+                    .and_then(|s| s.parse().ok());
+                if used == Some(value) {
+                    return Err(invalid(&format!("快捷键已用于「{}」", r.label)));
                 }
             }
-            Some(2) => selected.swap(i, i - 1),
-            Some(3) => selected.swap(i, i + 1),
-            Some(4) => {
-                selected.remove(i);
-                pins.retain(|s| s != &old);
-            }
-            _ => return Ok(()),
         }
-        self.put("Metrics.Pinned", pins.join(","));
-        self.put(METRICS, selected.join(";"));
-        self.sync_rows();
+        if prefs::device_bindings().iter().any(|(_, k)| *k == value) {
+            return Err(invalid("该快捷键已用于切换音频设备"));
+        }
+        if crate::studio::config::Config::load()
+            .sound_effects
+            .iter()
+            .any(|s| s.hotkey == value)
+        {
+            return Err(invalid("该快捷键已用于音效板"));
+        }
         Ok(())
     }
-    fn change(&mut self, hwnd: HWND, i: usize) -> Result<()> {
+    fn value(&self, key: &str) -> String {
+        if key == "Translate.Key" {
+            if self.reveal {
+                return translate::unprotect(self.read(key)).unwrap_or_default();
+            }
+            return if self.read(key).is_empty() {
+                String::new()
+            } else {
+                "••••••••".into()
+            };
+        }
+        self.read(key).to_owned()
+    }
+    fn change(&mut self, f: Frame, i: usize, area: Rect) -> Result<()> {
         let row = &self.rows[i];
         let key = row.key.clone();
         let old = self.read(&key);
-        let value = match row.kind {
-            Toggle => Some(if old == "1" { "0" } else { "1" }.into()),
-            Corner => {
-                let mut menu = Popup::new()?;
-                for (n, name) in CORNERS.iter().enumerate() {
-                    menu.item(name, old == n.to_string(), n.to_string())?;
+        let next = match row.kind {
+            Toggle => {
+                if old != "1"
+                    && matches!(key.as_str(), "Clean.StandbyList" | "Clean.ModifiedPageList")
+                    && !confirm(f.hwnd, "清理此区域可能导致系统短暂卡顿，确定启用？")
+                {
+                    return Ok(());
                 }
-                menu.pick(hwnd)
+                Some(if old == "1" { "0".into() } else { "1".into() })
             }
-            Scale => {
-                let mut menu = Popup::new()?;
-                for n in [
-                    0, 80, 90, 100, 110, 120, 125, 130, 140, 150, 160, 175, 180, 200,
-                ] {
-                    let v = n as f32 / 100.;
-                    let label = if n == 0 {
-                        "自动".to_owned()
-                    } else {
-                        format!("{n}%")
-                    };
-                    menu.item(
-                        &label,
-                        old.parse::<f32>().unwrap_or_default() == v,
-                        v.to_string(),
-                    )?;
-                }
-                menu.pick(hwnd)
-            }
-            Shortcut => input::shortcut(
-                hwnd,
-                old.parse().unwrap_or(0),
-                key != "Screenshot.GameBarHotkey",
-            )?
-            .map(|v| v.to_string()),
-            Path => {
-                let mut menu = Popup::new()?;
-                menu.item("选择文件夹…", false, true)?;
-                menu.item("恢复默认位置", false, false)?;
-                match menu.pick(hwnd) {
-                    Some(true) => launcher::choose(hwnd, true)?,
-                    Some(false) => Some(String::new()),
-                    _ => None,
-                }
-            }
-            Integer(..) | Text | Secret => {
+            Text if key == "App.FontFamily" => pages::fonts(f.hwnd, old)?,
+            Text | Secret | Path | Integer(..) => {
                 let secret = matches!(row.kind, Secret);
-                let field = Field {
-                    secret,
-                    lines: if key == "Translate.Instruction" { 4 } else { 1 },
-                    ..Field::text(
-                        if secret {
-                            "输入新 API Key，留空会清除当前密钥"
-                        } else {
-                            &row.label
-                        },
-                        if secret { "" } else { old },
-                    )
+                let initial = if secret {
+                    translate::unprotect(old)?
+                } else {
+                    old.to_string()
                 };
-                if let Some(input) = input::ask(hwnd, &row.label, &[field], "确定")? {
-                    Some(draft_input(row.kind, &input[0])?)
+                if let Some(v) = input::edit(
+                    f,
+                    area,
+                    &initial,
+                    secret && !self.reveal,
+                    key == "Translate.Instruction",
+                )? && v != initial
+                {
+                    Some(draft_input(row.kind, &v)?)
                 } else {
                     None
                 }
             }
-            Add => return self.add(hwnd),
-            Metric(i) => return self.edit_metric(hwnd, i),
-            Link(url) => return desktop::open(url),
-            CheckUpdate => {
-                return unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        Some(self.owner),
-                        UPDATE_MESSAGE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    )
+            Shortcut => {
+                let mode = if key == "Screenshot.GameBarHotkey" {
+                    input::Shortcut::GameBar
+                } else {
+                    input::Shortcut::Global
                 };
+                let Some(code) = input::shortcut(f.hwnd, old.parse().unwrap_or(0), mode)? else {
+                    return Ok(());
+                };
+                if mode != input::Shortcut::GameBar && Some(code) != old.parse().ok() {
+                    self.check_key(&key, code)?;
+                }
+                Some(code.to_string())
             }
-            ReadOnly | Caption => None,
+
+            Link(url) => return desktop::open(url),
+            ClearHistory => {
+                if confirm(
+                    f.hwnd,
+                    "清空剪贴板历史？\n已保存的文本和图片记录会被删除，且无法恢复。",
+                ) {
+                    (self.notify)(Notification::ClearHistory);
+                }
+                None
+            }
+            PreviewToast => {
+                crate::toast::example(
+                    f.hwnd,
+                    self.read("Screenshot.ToastCompact") == "1",
+                    self.read("Screenshot.ToastDurationSeconds")
+                        .parse()
+                        .unwrap_or(5),
+                    self.read("Screenshot.ToastPosition").parse().unwrap_or(0),
+                )?;
+                None
+            }
+            CheckUpdate => {
+                (self.notify)(Notification::CheckUpdate);
+                None
+            }
+            _ => None,
         };
-        if let Some(v) = value {
-            self.put(&key, v);
+        if let Some(value) = next {
+            self.put(&key, value);
         }
         Ok(())
     }
-    fn display(&self, row: &Row) -> String {
-        let v = self.read(&row.key);
-        match row.kind {
-            Scale => v
-                .parse::<f32>()
-                .ok()
-                .filter(|n| *n > 0.)
-                .map_or_else(|| "自动".to_owned(), |v| format!("{:.0}%", v * 100.)),
-            Path if v.is_empty() => "默认位置".into(),
-            Integer(_, _, unit) => format!("{v} {unit}"),
-            Corner => CORNERS[v.parse::<usize>().unwrap_or(0).min(3)].into(),
-            Secret if !v.is_empty() => "••••••••".into(),
-            Shortcut => desktop::shortcut_name(v.parse().unwrap_or(0)),
-            Add if self.loading => "正在读取…".into(),
-            _ if row.key.is_empty() => row.default.clone(),
-            _ if v.is_empty() => "未设置".into(),
-            _ => v.to_owned(),
-        }
+    fn set_pct(&mut self, x: f32) {
+        self.pct = 80 + 5 * (((x - 316.) / 110.).clamp(0., 1.) * 24.).round() as u32;
+        self.put("WindowScale.Factor", (self.pct as f32 / 100.).to_string());
     }
+
     fn apply(&self) -> Result<()> {
-        let mut keys = HashSet::from([6 << 16 | 0x54u32]);
-        for tab in [1, 3, 4, 5, 7] {
-            for r in page(tab) {
-                if !matches!(r.kind, Shortcut) || r.key == "Screenshot.GameBarHotkey" {
-                    continue;
-                }
-                let value = self
-                    .changes
-                    .get(&r.key)
-                    .and_then(|s| s.parse().ok())
-                    .or_else(|| prefs::number(&r.key))
-                    .unwrap_or(0);
-                if value != 0 && !keys.insert(value) {
-                    return Err(invalid("存在重复的全局快捷键"));
-                }
+        if self.preview {
+            return Ok(());
+        }
+        let changes: BTreeMap<_, _> = self
+            .rows
+            .iter()
+            .filter_map(|r| self.changes.get(&r.key).map(|v| (r.key.clone(), v)))
+            .collect();
+        if self.tab == 4 && self.read("Screenshot.ExternalTakeoverEnabled") == "1" {
+            let dir = std::path::Path::new(self.read("Screenshot.ExternalTakeoverDir"));
+            if !dir.is_dir() {
+                return Err(invalid("外部截图接管目录不存在，请选择实际的截图目录。"));
+            }
+            let root = std::path::Path::new(self.read("Screenshot.RootDir"));
+            if let Ok(target) = root.canonicalize()
+                && dir.canonicalize()?.starts_with(target)
+            {
+                return Err(invalid("外部截图目录不能位于 OneBox 截图保存目录内"));
             }
         }
-        for (key, value) in &self.changes {
+        for (key, value) in &changes {
+            if key.contains("Hotkey") && key != "Screenshot.GameBarHotkey" {
+                self.check_key(key, value.parse().unwrap_or(0))?;
+            }
+        }
+        for (key, value) in &changes {
             match key.as_str() {
-                "AutoStart.Enabled" => prefs::startup(value == "1")?,
+                "AutoStart.Enabled" => prefs::startup(value.as_str() == "1")?,
                 STUDIO => {
                     let mut studio = studio_json()?;
-                    studio["AutoStartAudio"] = serde_json::Value::Bool(value == "1");
+                    studio["AutoStartAudio"] = serde_json::Value::Bool(value.as_str() == "1");
                     prefs::set(STUDIO, studio)?;
                 }
                 _ => prefs::set(key, value)?,
             }
         }
-        (self.saved)(self.changes.keys().cloned().collect());
+        (self.notify)(Notification::Apply(changes.into_keys().collect()));
         Ok(())
     }
     fn limit(&self) -> f32 {
-        (self.rows.iter().map(Row::height).sum::<f32>() - 548.).max(0.)
+        (self.extent - (BOTTOM - TOP)).max(0.)
     }
 }
-
+fn confirm(hwnd: HWND, body: &str) -> bool {
+    unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            &HSTRING::from(body),
+            w!("OneBox 设置"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
 fn nav_y(i: usize) -> f32 {
-    if i == 8 { 652. } else { 46. + i as f32 * 36. }
+    if i == 8 { 651. } else { 45. + i as f32 * 38. }
 }
-const START: f32 = 84.;
+fn over(f: Frame, r: Rect) -> bool {
+    f.over(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+fn field(c: &Canvas, f: Frame, r: Rect, s: &str) {
+    c.fill(r, 6., if over(f, r) { PRIMARY } else { BORDER });
+    c.fill(
+        rect(
+            r.left + 1.,
+            r.top + 1.,
+            r.right - r.left - 2.,
+            r.bottom - r.top - 2.,
+        ),
+        5.,
+        BG,
+    );
+    let multi = r.bottom - r.top > 40.;
+    c.text(
+        s,
+        rect(
+            r.left + 8.,
+            r.top + if multi { 5. } else { 0. },
+            r.right - r.left - 16.,
+            r.bottom - r.top - if multi { 10. } else { 0. },
+        ),
+        if multi { Paragraph } else { Label },
+        Left,
+        TEXT,
+    );
+}
 impl Content for Settings {
+    fn refresh_ms(&self) -> u32 {
+        500
+    }
     fn refresh(&mut self) {
-        if let Some(rx) = &self.catalog
-            && let Ok(snapshot) = rx.try_recv()
-        {
-            self.loading = false;
-            self.catalog = None;
-            self.snapshot = snapshot;
-            if self.tab == 6 {
-                self.sync_rows();
-            }
+        self.live.borrow_mut().refresh();
+    }
+    fn scroll(&mut self, f: Frame, dir: f32, _: bool, _: bool) {
+        if f.x >= 148. {
+            self.scroll = (self.scroll - dir * 55.).clamp(0., self.limit());
         }
     }
-    fn scroll(&mut self, f: Frame, dir: f32, _ctrl: bool, _shift: bool) {
-        if f.x >= 148. {
-            self.scroll = (self.scroll - dir * 65.).clamp(0., self.limit());
+    fn key(&mut self, _: Frame, key: u32) -> bool {
+        let page = BOTTOM - TOP - 40.;
+        let limit = self.limit();
+        self.scroll = match key {
+            0x21 => self.scroll - page,
+            0x22 => self.scroll + page,
+            0x24 => 0.,
+            0x23 => limit,
+            0x26 => self.scroll - 36.,
+            0x28 => self.scroll + 36.,
+            _ => return false,
         }
+        .clamp(0., limit);
+        true
+    }
+    fn dragging(&self) -> bool {
+        self.dragging || self.scroll_grab.is_some()
+    }
+    fn drag(&mut self, f: Frame) {
+        if let Some(grab) = self.scroll_grab {
+            self.scroll =
+                ((f.y - TOP - grab) * self.extent / (BOTTOM - TOP)).clamp(0., self.limit());
+        } else if self.dragging {
+            self.set_pct(f.x);
+        }
+    }
+    fn end_drag(&mut self) {
+        self.dragging = false;
+        self.scroll_grab = None;
     }
     fn click(&mut self, f: Frame) -> Result<()> {
-        if f.over(374., 652., 80., 32.) {
+        if f.over(374., 652., 80., 32.) && self.tab != 8 {
             self.apply()?;
+            self.accepted.set(self.tab == 3);
             windows_ui::close(f.hwnd);
         } else if f.over(462., 652., 80., 32.) {
             windows_ui::close(f.hwnd);
+        } else if f.over(544., TOP, 13., BOTTOM - TOP) && self.limit() > 0. {
+            let ratio = (BOTTOM - TOP) / self.extent;
+            let delta = f.y - TOP - self.scroll * ratio;
+            let h = (BOTTOM - TOP) * ratio;
+            self.scroll_grab = Some(if (0.0..=h).contains(&delta) {
+                delta
+            } else {
+                h / 2.
+            });
+            self.drag(f);
         } else if f.x < 148. {
             for i in 0..TABS.len() {
-                if f.over(8., nav_y(i), 140., 36.) {
+                if i != self.tab && f.over(8., nav_y(i), 140., 36.) {
                     self.switch(i);
                     break;
                 }
             }
-        } else if f.over(160., START, 382., 548.) {
-            let mut y = START - self.scroll;
-            for (i, row) in self.rows.iter().enumerate() {
-                if f.over(160., y, 382., row.height()) {
-                    self.change(f.hwnd, i)?;
-                    break;
+        } else if (TOP..BOTTOM).contains(&f.y)
+            && let Some((area, action)) = self.hits.iter().rev().copied().find(|(r, _)| over(f, *r))
+        {
+            match action {
+                Op::Field(i) => {
+                    if matches!(self.rows[i].kind, Text | Secret | Integer(..) | Path)
+                        && (area.top < TOP || area.bottom > BOTTOM)
+                    {
+                        self.scroll = (self.scroll
+                            + (area.top - TOP - 8.).min(0.)
+                            + (area.bottom - BOTTOM + 8.).max(0.))
+                        .clamp(0., self.limit());
+                    } else {
+                        self.change(f, i, area)?;
+                    }
                 }
-                y += row.height();
+                Op::Browse(i) => {
+                    if let Some(s) = launcher::choose(f.hwnd, true)? {
+                        self.put(&self.rows[i].key.clone(), s);
+                    }
+                }
+                Op::Clear(i) => self.put(
+                    &self.rows[i].key.clone(),
+                    if matches!(self.rows[i].kind, Shortcut) {
+                        "0".into()
+                    } else {
+                        String::new()
+                    },
+                ),
+                Op::Reveal => {
+                    if !self.reveal {
+                        translate::unprotect(self.read("Translate.Key"))?;
+                    }
+                    self.reveal = !self.reveal;
+                }
+                Op::Corner(n) => self.put("Screenshot.ToastPosition", n.to_string()),
+                Op::Expand(n) => self.expanded[n] = !self.expanded[n],
+                Op::Auto => {
+                    let n = if self.read("WindowScale.Factor").parse().unwrap_or(0f32) > 0. {
+                        0.
+                    } else {
+                        self.pct as f32 / 100.
+                    };
+                    self.put("WindowScale.Factor", n.to_string());
+                }
+                Op::Slider => {
+                    self.dragging = true;
+                    self.set_pct(f.x);
+                }
+                _ => self.metric_action(f, action)?,
             }
         }
         Ok(())
     }
     fn draw(&mut self, c: &Canvas, f: Frame) {
         f.header(c, "Settings", "OneBox 设置");
-        for (i, name) in TABS.iter().enumerate() {
+        for (i, label) in TABS.iter().enumerate() {
             let y = nav_y(i);
             let r = rect(8., y, 140., 36.);
             if i == self.tab {
-                c.fill(r, 6., 0x36325a);
+                c.fill(r, 8., RAISED);
                 c.fill(rect(18., y + 15., 6., 6.), 3., PRIMARY);
-            } else if f.over(8., y, 140., 36.) {
-                c.fill(r, 6., 0x322e44)
+            } else if over(f, r) {
+                c.fill(r, 8., CARD);
             }
             c.text(
-                name,
+                label,
                 rect(32., y, 110., 36.),
                 if i == self.tab { Heading } else { Label },
                 Left,
                 if i == self.tab { TEXT } else { SOFT },
             );
         }
-        c.text(
-            TABS[self.tab],
-            rect(160., 44., 160., 32.),
-            Number,
-            Left,
-            TEXT,
-        );
-        if self.tab == 6 {
-            let count = self.snapshot.as_ref().map_or(0, |s| s.sensors.len());
-            let label = if self.loading {
-                "读取传感器…".into()
-            } else if count == 0 {
-                "目录暂不可用".into()
-            } else {
-                format!("已发现 {count} 个传感器")
-            };
-            c.text(&label, rect(302., 44., 240., 32.), Small, Right, SOFT);
-        }
-        let mut y = START - self.scroll;
-        c.clip(rect(159., START, 384., 548.), || {
-            for (i, row) in self.rows.iter().enumerate() {
-                let h = row.height();
-                let top = y;
-                y += h;
-                if top >= 632. || y < START {
-                    continue;
-                }
-                if matches!(row.kind, Caption) {
-                    c.text(&row.label, rect(162., top, 350., 30.), Small, Left, SOFT);
-                    continue;
-                }
-                let active = f.over(160., top, 382., h) && !matches!(row.kind, ReadOnly);
-                c.fill(rect(160., top, 382., h), 9., CARD);
-                if i > 0 && !matches!(self.rows[i - 1].kind, Caption) {
-                    c.fill(rect(160., top - 10., 382., 20.), 0., CARD);
-                    c.line((172., top), (530., top), 1., 0x2b2839);
-                }
-                if active {
-                    c.fill(rect(160., top, 382., h), 8., 0x322e44);
-                }
-                let toggle = matches!(row.kind, Toggle);
-                c.text(
-                    &row.label,
-                    rect(172., top, if toggle { 300. } else { 178. }, h),
-                    Label,
-                    Left,
-                    TEXT,
-                );
-                if toggle {
-                    let on = self.read(&row.key) == "1";
-                    c.fill(
-                        rect(493., top + 12., 36., 20.),
-                        10.,
-                        if on { PRIMARY } else { 0x454057 },
-                    );
-                    c.fill(
-                        rect(if on { 512. } else { 496. }, top + 15., 14., 14.),
-                        7.,
-                        if on { 0x17151f } else { 0xa9a6c4 },
-                    );
-                } else {
-                    let value = self.display(row);
-                    if matches!(row.kind, Add) {
-                        f.button(c, rect(452., top + 8., 78., 28.), &value, true);
-                    } else {
-                        c.text(
-                            &value,
-                            rect(351., top, 178., 44.),
-                            Label,
-                            Right,
-                            if matches!(row.kind, Link(_) | CheckUpdate) {
-                                0xaaa8ff
-                            } else {
-                                SOFT
-                            },
-                        );
-                    }
-                }
-            }
+        let mut hits = Vec::new();
+        let mut height = 0.;
+        c.clip(rect(LEFT - 1., TOP, WIDTH + 2., BOTTOM - TOP), || {
+            height = self.draw_page(c, f, &mut hits);
         });
+        self.hits = hits;
+        self.extent = height;
+        if self.scroll > self.limit() {
+            self.scroll = self.limit();
+            self.draw(c, f);
+            return;
+        }
         if self.limit() > 0. {
-            let ratio = 548. / (548. + self.limit());
+            let ratio = (BOTTOM - TOP) / self.extent;
             c.fill(
-                rect(548., START + self.scroll * ratio, 3., 548. * ratio),
-                1.5,
+                rect(548., TOP + self.scroll * ratio, 4., (BOTTOM - TOP) * ratio),
+                2.,
                 0x6f6b8c,
             );
         }
-        c.line((160., 640.), (542., 640.), 1., 0x2e2a3e);
-        f.button(c, rect(374., 652., 80., 32.), "确定", true);
-        f.button(c, rect(462., 652., 80., 32.), "取消", false);
+        c.line((LEFT, BOTTOM), (542., BOTTOM), 1., 0x2e2a3e);
+        if self.tab != 8 {
+            f.button(c, rect(374., 652., 80., 32.), "确定", true);
+        }
+        f.button(
+            c,
+            rect(462., 652., 80., 32.),
+            if self.tab == 8 { "关闭" } else { "取消" },
+            false,
+        );
     }
 }
-pub fn open(owner: HWND, tab: usize, save: impl Fn(Vec<String>) + 'static) -> Result<()> {
-    let mut settings = Settings::new(tab, save);
-    settings.owner = owner;
-    windows_ui::open(owner, "OneBox 设置", 560., 700., settings)?;
+// The editor, tray and main window all open the same tabs. Delivery goes
+// back to the main STA even when a translation prompt has a different owner.
+#[derive(Clone)]
+struct Host {
+    main: HWND,
+    notify: Rc<dyn Fn(Notification)>,
+}
+thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
+pub fn attach(main: HWND, notify: impl Fn(Notification) + 'static) {
+    HOST.replace(Some(Host {
+        main,
+        notify: Rc::new(notify),
+    }));
+}
+fn dialog(tab: usize) -> Result<Settings> {
+    let host = HOST
+        .with_borrow(Clone::clone)
+        .ok_or_else(|| Error::from(E_FAIL))?;
+    let mut settings = Settings::new(tab, move |keys| (host.notify)(keys));
+    settings.owner = host.main;
+    Ok(settings)
+}
+pub fn open(owner: HWND, tab: usize) -> Result<()> {
+    windows_ui::open(owner, "OneBox 设置", 560., 700., dialog(tab)?)?;
     Ok(())
 }
-pub fn preview(dir: &std::path::Path) -> Result<()> {
-    windows_ui::preview(
-        &dir.join("settings.bmp"),
-        560,
-        700,
-        Settings::new(0, |_| {}),
-    )
+pub fn translation(owner: HWND) -> Result<bool> {
+    let settings = dialog(3)?;
+    let accepted = settings.accepted.clone();
+    windows_ui::modal(owner, "OneBox 设置", 560., 700., settings)?;
+    Ok(accepted.get())
+}
+pub fn preview(dir: &std::path::Path, snapshot: Option<Snapshot>) -> Result<()> {
+    for (i, name) in [
+        "settings",
+        "settings-modules",
+        "settings-memory",
+        "settings-translate",
+        "settings-screenshot",
+        "settings-clipboard",
+        "settings-performance",
+        "settings-studio",
+        "settings-about",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut ui = Settings::new(0, |_| {});
+        ui.preview = true;
+        ui.switch(i);
+        if i == 6 {
+            ui.live.borrow_mut().snapshot = snapshot.clone();
+            picker::preview(dir, &ui)?;
+        }
+        windows_ui::preview(&dir.join(format!("{name}.bmp")), 560, 700, ui)?;
+        if matches!(i, 2 | 4 | 6) {
+            let mut other = Settings::new(0, |_| {});
+            other.preview = true;
+            other.switch(i);
+            other.scroll = 10000.;
+            let file = match i {
+                2 => "settings-memory-areas",
+                4 => {
+                    other.expanded = [true, true];
+                    "settings-game"
+                }
+                _ => {
+                    other.live.borrow_mut().snapshot = snapshot.clone();
+                    other.metric_action(Frame::default(), Op::Filter(2))?;
+                    "settings-fans"
+                }
+            };
+            windows_ui::preview(&dir.join(format!("{file}.bmp")), 560, 700, other)?;
+        }
+    }
+    input::preview_key(dir)
 }
 #[cfg(test)]
 mod tests {
@@ -865,6 +936,81 @@ mod tests {
         assert_eq!(present_metric("Fan|A|sensor|转速|fan"), "转速");
         assert_eq!(present_metric("Fan|A|sensor"), "sensor");
         assert_eq!(metrics("a;b;;").len(), 2);
+    }
+    #[test]
+    fn scale_steps_and_reserved_shortcuts_match_the_original() {
+        let mut ui = Settings::new(0, |_| panic!());
+        for (x, pct) in [
+            (260., 80),
+            (316., 80),
+            (371., 140),
+            (426., 200),
+            (472., 200),
+        ] {
+            ui.set_pct(x);
+            assert_eq!(ui.pct, pct);
+        }
+        assert!(
+            ui.check_key("Clipboard.Hotkey", desktop::keys::TRANSLATE_KEY)
+                .is_err()
+        );
+        assert!(
+            ui.check_key("Clipboard.Hotkey", crate::studio::config::STOP)
+                .is_err()
+        );
+        assert!(ui.check_key("Clipboard.Hotkey", 0).is_ok());
+    }
+    #[test]
+    fn sections_and_pins_can_be_operated_without_changing_user_preferences() {
+        let mut ui = Settings::new(0, |_| panic!());
+        ui.preview = true;
+        ui.switch(6);
+        let cpu = "Temperature|Ryzen|Package|CPU|cpu";
+        let fan = "Fan|Nuvoton|Fan 1|CFan|fan";
+        ui.current.insert(METRICS.into(), format!("{cpu};{fan}"));
+        ui.current.insert(PINNED.into(), cpu.into());
+        let size = SIZE { cx: 560, cy: 700 };
+        let mut canvas = Canvas::new(size).unwrap();
+        let frame = Frame {
+            width: 560.,
+            height: 700.,
+            x: -1.,
+            y: -1.,
+            ..Default::default()
+        };
+        let mut render = |ui: &mut Settings| {
+            canvas.begin(size, 1.).unwrap();
+            ui.draw(&canvas, frame);
+            canvas.blit(canvas.dc()).unwrap();
+        };
+        let click = |ui: &mut Settings, op: Op| {
+            let (r, _) = ui.hits.iter().find(|(_, o)| *o == op).unwrap();
+            let (x, y) = ((r.left + r.right) / 2., (r.top + r.bottom) / 2.);
+            assert!((TOP..BOTTOM).contains(&y));
+            ui.click(Frame { x, y, ..frame }).unwrap();
+        };
+        render(&mut ui);
+        click(&mut ui, Op::Pin(1));
+        assert_eq!(ui.read(PINNED), format!("{cpu},{fan}"));
+        click(&mut ui, Op::Filter(2));
+        render(&mut ui);
+        assert!(!ui.hits.iter().any(|(_, o)| *o == Op::Pin(0)));
+        click(&mut ui, Op::Group(5));
+        render(&mut ui);
+        assert!(!ui.hits.iter().any(|(_, o)| *o == Op::More(1)));
+        ui.switch(4);
+        render(&mut ui);
+        click(&mut ui, Op::Corner(3));
+        assert_eq!(ui.read("Screenshot.ToastPosition"), "3");
+        click(&mut ui, Op::Expand(0));
+        ui.key(frame, 0x23);
+        render(&mut ui);
+        assert!(ui.expanded[0]);
+        ui.switch(5);
+        ui.put("Clipboard.Hotkey", (2 << 16 | 39).to_string());
+        render(&mut ui);
+        click(&mut ui, Op::Clear(0));
+        assert_eq!(ui.read("Clipboard.Hotkey"), "0");
     }
     #[test]
     fn changes_remain_staged_across_tabs() {

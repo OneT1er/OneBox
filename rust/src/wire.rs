@@ -90,7 +90,7 @@ pub struct Response<R> {
     pub result: Option<R>,
 }
 
-#[derive(Deserialize, Serialize, Debug, Default)]
+#[derive(Deserialize, Serialize, Debug, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     #[serde(default)]
@@ -116,7 +116,7 @@ pub struct Sensor {
     pub sensor_name: String,
 }
 
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Metric {
     #[serde(default)]
     pub icon: Option<String>,

@@ -322,6 +322,13 @@ impl HistoryWorker {
         });
         Ok(Self { history, sender })
     }
+    pub fn clear(worker: Option<&Self>) -> Result<()> {
+        if let Some(worker) = worker {
+            worker.history.lock().unwrap().replace(Vec::new())
+        } else {
+            History::load(storage::local_data()?.join("OneBox"))?.replace(Vec::new())
+        }
+    }
     pub fn poll(&self) {
         let _ = self.sender.try_send(());
     }

@@ -4,15 +4,13 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        UI::{
-            Input::KeyboardAndMouse::*,
-            Shell::{DefSubclassProc, SetWindowSubclass},
-            WindowsAndMessaging::*,
-        },
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{Error, HSTRING, Result},
 };
 
+mod inline;
+pub use inline::{edit, search};
 const FIELD: i32 = 101;
 pub struct Field<'a> {
     pub name: &'a str,
@@ -35,57 +33,6 @@ impl<'a> Field<'a> {
 struct Form<'a> {
     fields: &'a [Field<'a>],
     values: Vec<String>,
-    key: Option<u32>,
-}
-
-unsafe extern "system" fn key_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-    _: usize,
-    _: usize,
-) -> LRESULT {
-    unsafe {
-        if msg == WM_CHAR || msg == WM_SYSCHAR {
-            return LRESULT(0);
-        }
-        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
-            && let Ok(parent) = GetParent(hwnd)
-        {
-            let vk = VIRTUAL_KEY(wp.0 as u16);
-            if matches!(vk, VK_ESCAPE | VK_TAB | VK_RETURN) {
-                return DefSubclassProc(hwnd, msg, wp, lp);
-            }
-            if matches!(vk, VK_CONTROL | VK_MENU | VK_SHIFT | VK_LWIN | VK_RWIN) {
-                return LRESULT(0);
-            }
-            let mut mods = 0;
-            for (key, bit) in [
-                (VK_MENU, 1),
-                (VK_CONTROL, 2),
-                (VK_SHIFT, 4),
-                (VK_LWIN, 8),
-                (VK_RWIN, 8),
-            ] {
-                if GetKeyState(key.0 as i32) < 0 {
-                    mods |= bit;
-                }
-            }
-            let key = if matches!(vk, VK_DELETE | VK_BACK) && mods == 0 {
-                0
-            } else {
-                mods << 16 | vk.0 as u32
-            };
-            let form = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut Form;
-            if !form.is_null() {
-                (*form).key = Some(key);
-                let _ = SetWindowTextW(hwnd, &HSTRING::from(crate::desktop::shortcut_name(key)));
-            }
-            return LRESULT(0);
-        }
-        DefSubclassProc(hwnd, msg, wp, lp)
-    }
 }
 
 unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -103,11 +50,6 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let form = &*(lp.0 as *const Form);
                 for (i, field) in form.fields.iter().enumerate() {
                     let _ = SetDlgItemTextW(hwnd, FIELD + i as i32, &HSTRING::from(field.initial));
-                }
-                if form.key.is_some()
-                    && let Ok(edit) = GetDlgItem(Some(hwnd), FIELD)
-                {
-                    let _ = SetWindowSubclass(edit, Some(key_proc), 1, 0);
                 }
                 1
             }
@@ -256,7 +198,6 @@ pub fn ask(
     let mut form = Form {
         fields,
         values: Vec::new(),
-        key: None,
     };
     // The call is synchronous. The stack-owned form and template both
     // outlive every notification, including destruction of the dialog.
@@ -275,43 +216,175 @@ pub fn ask(
         _ => Ok(None),
     }
 }
-pub fn shortcut(owner: HWND, current: u32, check: bool) -> Result<Option<u32>> {
-    let label = crate::desktop::shortcut_name(current);
-    let fields = [Field::text("按下快捷键，按退格键清除", &label)];
-    let layout = template("设置快捷键", &fields, "确定");
-    let mut form = Form {
-        fields: &fields,
-        values: vec![],
-        key: Some(current),
-    };
-    unsafe {
-        let result = DialogBoxIndirectParamW(
-            None,
-            layout.as_ptr().cast(),
-            Some(owner),
-            Some(dialog),
-            LPARAM((&raw mut form) as isize),
-        );
-        if result < 0 {
-            return Err(Error::from_thread());
+use crate::{
+    desktop::{keys, shortcut_name},
+    drawing::{Align::*, Canvas, Font::*, rect},
+    windows_ui::{self, Content, Frame},
+};
+use std::{cell::Cell, rc::Rc};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    Global,
+    GameBar,
+    Device,
+    Sound,
+}
+struct Capture {
+    current: u32,
+    mode: Shortcut,
+    value: u32,
+    warning: bool,
+    result: Rc<Cell<Option<u32>>>,
+}
+impl Capture {
+    fn accept(&self, f: Frame) {
+        if self.value != 0 && !self.warning {
+            self.result.set(Some(self.value));
+            windows_ui::close(f.hwnd);
         }
-        if result != IDOK.0 as isize {
-            return Ok(None);
-        }
-        let value = form.key.unwrap_or(0);
-        if check && value != 0 && value != current {
-            if RegisterHotKey(
-                Some(owner),
-                0xbe00,
-                HOT_KEY_MODIFIERS(value >> 16),
-                value & 0xffff,
-            )
-            .is_err()
-            {
-                return Err(Error::new(E_FAIL, "快捷键已被占用，请重新设置"));
-            }
-            UnregisterHotKey(Some(owner), 0xbe00)?;
-        }
-        Ok(Some(value))
     }
+}
+impl Content for Capture {
+    fn key(&mut self, f: Frame, key: u32) -> bool {
+        if key == VK_ESCAPE.0 as u32 {
+            return false;
+        }
+        let mut mods = 0;
+        for (vk, mask) in [
+            (VK_MENU, 1),
+            (VK_CONTROL, 2),
+            (VK_SHIFT, 4),
+            (VK_LWIN, 8),
+            (VK_RWIN, 8),
+        ] {
+            if unsafe { GetKeyState(vk.0 as i32) } < 0 {
+                mods |= mask;
+            }
+        }
+        if key == VK_RETURN.0 as u32 && mods == 0 {
+            self.accept(f);
+            return true;
+        }
+        if let Some(code) = keys::capture(key, mods, self.mode == Shortcut::Sound) {
+            self.value = code;
+            self.warning =
+                code != self.current && self.mode != Shortcut::GameBar && !available(f.hwnd, code);
+        }
+        true
+    }
+    fn click(&mut self, f: Frame) -> Result<()> {
+        if f.over(172., 146., 72., 32.) {
+            windows_ui::close(f.hwnd);
+        }
+        if f.over(252., 146., 72., 32.) {
+            self.accept(f);
+        }
+        Ok(())
+    }
+    fn draw(&mut self, c: &Canvas, f: Frame) {
+        f.header(c, "Settings", "设置快捷键");
+        if self.value == 0 {
+            c.text(
+                "(请按键)",
+                rect(12., 48., 316., 40.),
+                Number,
+                Center,
+                0xa9a6c4,
+            );
+        } else {
+            let label = shortcut_name(self.value);
+            let parts: Vec<_> = label.split('+').collect();
+            let width = |s: &str| (s.len() as f32 * 8. + 20.).max(36.);
+            let total =
+                parts.iter().map(|s| width(s)).sum::<f32>() + 18. * (parts.len() - 1) as f32;
+            let scale = (316. / total).min(1.);
+            let mut x = (340. - total * scale) * 0.5;
+            for (i, s) in parts.iter().enumerate() {
+                let w = width(s) * scale;
+                if i > 0 {
+                    c.text("+", rect(x, 48., 18. * scale, 36.), Label, Center, 0xa9a6c4);
+                    x += 18. * scale;
+                }
+                c.fill(rect(x, 48., w, 36.), 6., 0x4a4660);
+                c.fill(rect(x + 1., 49., w - 2., 32.), 5., 0x2b2839);
+                c.text(
+                    s,
+                    rect(x, 48., w, 33.),
+                    if scale < 0.8 { Small } else { Brand },
+                    Center,
+                    0xf2f1fa,
+                );
+                x += w;
+            }
+        }
+        c.text(
+            if self.mode == Shortcut::Sound {
+                "请按组合键或 F1–F24，按 Esc 取消"
+            } else {
+                "请按下组合键，按 Esc 取消"
+            },
+            rect(10., 92., 320., 22.),
+            Label,
+            Center,
+            0xa9a6c4,
+        );
+        if self.warning {
+            c.text(
+                "该快捷键已被其他程序占用",
+                rect(10., 114., 320., 22.),
+                Small,
+                Center,
+                0xffac76,
+            );
+        }
+        f.button(c, rect(172., 146., 72., 32.), "取消", false);
+        f.button(c, rect(252., 146., 72., 32.), "确定", true);
+    }
+}
+fn available(hwnd: HWND, code: u32) -> bool {
+    unsafe {
+        if RegisterHotKey(
+            Some(hwnd),
+            0xbe00,
+            HOT_KEY_MODIFIERS(code >> 16),
+            code & 0xffff,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        UnregisterHotKey(Some(hwnd), 0xbe00).is_ok()
+    }
+}
+pub fn shortcut(owner: HWND, current: u32, mode: Shortcut) -> Result<Option<u32>> {
+    let result = Rc::new(Cell::new(None));
+    let _pause = keys::Recording::begin()?;
+    windows_ui::modal(
+        owner,
+        "设置快捷键",
+        340.,
+        194.,
+        Capture {
+            current,
+            mode,
+            value: current,
+            warning: false,
+            result: result.clone(),
+        },
+    )?;
+    Ok(result.get())
+}
+pub fn preview_key(dir: &std::path::Path) -> Result<()> {
+    windows_ui::preview(
+        &dir.join("settings-shortcut.bmp"),
+        340,
+        194,
+        Capture {
+            current: 0,
+            value: 2 << 16 | 38,
+            mode: Shortcut::Global,
+            warning: false,
+            result: Rc::new(Cell::new(None)),
+        },
+    )
 }

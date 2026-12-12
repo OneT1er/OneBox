@@ -39,7 +39,13 @@ fn folder(key: &str) -> Option<PathBuf> {
         .filter(|v| !v.trim().is_empty())
         .map(PathBuf::from)
 }
-fn game_folder() -> Result<PathBuf> {
+pub fn external_folder() -> Result<PathBuf> {
+    if let Some(path) = folder("Screenshot.ExternalTakeoverDir") {
+        return Ok(path);
+    }
+    game_folder()
+}
+pub fn game_folder() -> Result<PathBuf> {
     if let Some(dir) = folder("Screenshot.GameBarDir") {
         return Ok(dir);
     }

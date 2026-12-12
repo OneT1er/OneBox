@@ -80,6 +80,49 @@ pub fn hidden(device: &str) -> bool {
 pub fn device_key(device: &str) -> Option<u32> {
     read(DEVICES, &format!("{device}:hotkey"))?.parse().ok()
 }
+pub fn device_bindings() -> Vec<(String, u32)> {
+    let mut keys = Vec::new();
+    unsafe {
+        let mut handle = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            DEVICES,
+            None,
+            KEY_QUERY_VALUE,
+            &mut handle,
+        )
+        .is_err()
+        {
+            return keys;
+        }
+        let mut buf = vec![0u16; 16384];
+        for index in 0.. {
+            let mut n = buf.len() as u32;
+            if RegEnumValueW(
+                handle,
+                index,
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &mut n,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+            {
+                break;
+            }
+            let name = String::from_utf16_lossy(&buf[..n as usize]);
+            if let Some(device) = name.strip_suffix(":hotkey")
+                && let Some(value) = device_key(device).filter(|&k| k != 0)
+            {
+                keys.push((device.into(), value));
+            }
+        }
+        let _ = RegCloseKey(handle);
+    }
+    keys
+}
 pub fn set_device(device: &str, name: &str, value: u32) -> Result<()> {
     write(DEVICES, &format!("{device}:{name}"), value)
 }

@@ -48,31 +48,8 @@ pub fn process_path(id: u32) -> Option<String> {
     }
 }
 
-pub fn shortcut_name(key: u32) -> String {
-    if key == 0 {
-        return "未设置".into();
-    }
-    let mut label = String::new();
-    for (bit, name) in [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")] {
-        if key >> 16 & bit != 0 {
-            label.push_str(name)
-        }
-    }
-    unsafe {
-        let scan = MapVirtualKeyW(key & 0xffff, MAPVK_VK_TO_VSC_EX);
-        let mut name = [0; 64];
-        let len = GetKeyNameTextW(
-            (((scan & 0xff) << 16) | if scan > 255 { 1 << 24 } else { 0 }) as i32,
-            &mut name,
-        );
-        if len > 0 {
-            label.push_str(&String::from_utf16_lossy(&name[..len as usize]))
-        } else {
-            label.push_str(&format!("VK{:02X}", key & 0xffff));
-        }
-    }
-    label
-}
+pub mod keys;
+pub use keys::shortcut_name;
 
 pub fn monitor(hwnd: HWND) -> MONITORINFO {
     let mut info = MONITORINFO {
@@ -238,76 +215,4 @@ pub fn open(path: &str) -> Result<()> {
     }
 }
 
-#[derive(Default)]
-pub struct Hotkeys(Vec<(i32, u32)>);
-impl Hotkeys {
-    pub fn registered(&self, id: i32, lp: LPARAM) -> bool {
-        let encoded = (lp.0 as u32).rotate_left(16);
-        self.0.contains(&(id, encoded & 0x000f_ffff))
-    }
-    fn register(&mut self, hwnd: HWND, id: i32, key: Option<u32>) -> bool {
-        let Some(value) = key.filter(|n| n & 0xffff != 0) else {
-            return true;
-        };
-        let mods = HOT_KEY_MODIFIERS((value >> 16) & 15) | MOD_NOREPEAT;
-        if unsafe { RegisterHotKey(Some(hwnd), id, mods, value & 0xffff) }.is_err() {
-            return false;
-        }
-        self.0.push((id, value));
-        true
-    }
-    pub fn clear(&mut self, hwnd: HWND) {
-        for (id, _) in self.0.drain(..) {
-            unsafe {
-                let _ = UnregisterHotKey(Some(hwnd), id);
-            }
-        }
-    }
-    pub fn refresh(
-        &mut self,
-        hwnd: HWND,
-        devices: &[Device],
-        studio: Option<&crate::studio::control::Shared>,
-    ) -> bool {
-        self.clear(hwnd);
-        let mut ok = true;
-        ok &= self.register(hwnd, SCREENSHOT, prefs::number("Screenshot.Hotkey"));
-        if let Some(shared) = studio {
-            for (i, (name, _)) in crate::studio::control::SWITCHES.iter().enumerate() {
-                ok &= self.register(
-                    hwnd,
-                    STUDIO_SWITCH + i as i32,
-                    prefs::number(&format!("AudioStudio.Hotkey.{name}")),
-                );
-            }
-            let controller = shared.borrow();
-            if !controller.config.sound_effects.is_empty() {
-                ok &= self.register(hwnd, STUDIO_STOP, Some(crate::studio::config::STOP));
-                for (i, sound) in controller.config.sound_effects.iter().enumerate() {
-                    ok &= self.register(hwnd, STUDIO_SOUND + i as i32, Some(sound.hotkey));
-                }
-            }
-        }
-        if prefs::module("Clipboard") {
-            ok &= self.register(hwnd, CLIPBOARD, prefs::number("Clipboard.Hotkey"));
-        }
-        if prefs::module("Translate") {
-            ok &= self.register(
-                hwnd,
-                IMAGE_TRANSLATE,
-                prefs::number("Screenshot.ImageTranslateHotkey"),
-            );
-            ok &= self.register(hwnd, TRANSLATE, Some(6 << 16 | 0x54));
-        }
-        if prefs::module("Power") {
-            ok &= self.register(hwnd, POWER_CYCLE, prefs::number("Power.CycleHotkey"));
-        }
-        if prefs::module("Audio") {
-            ok &= self.register(hwnd, AUDIO_CYCLE, prefs::number("Audio.CycleHotkey"));
-            for (i, dev) in devices.iter().take(256).enumerate() {
-                ok &= self.register(hwnd, FIRST_DEVICE + i as i32, dev.hotkey);
-            }
-        }
-        ok
-    }
-}
+pub use keys::Hotkeys;
