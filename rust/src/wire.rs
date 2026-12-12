@@ -8,6 +8,7 @@ pub const LIMIT: usize = 256 * 1024;
 pub const CLEAN: i32 = 1;
 pub const SUBSCRIBE: i32 = 2;
 pub const SNAPSHOT: i32 = 3;
+pub const PING: i32 = 4;
 pub const MEMORY_LISTS: i32 = 5;
 
 fn invalid(msg: &str) -> Error {
@@ -76,18 +77,20 @@ impl<T: Serialize> Request<T> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Response<R> {
-    version: i32,
-    request_id: String,
-    command: i32,
-    success: bool,
-    error_message: Option<String>,
-    result: Option<R>,
+pub struct Response<R> {
+    pub version: i32,
+    pub request_id: String,
+    pub command: i32,
+    pub success: bool,
+    #[serde(default)]
+    pub error_code: i32,
+    pub error_message: Option<String>,
+    pub result: Option<R>,
 }
 
-#[derive(Deserialize, Debug, Default)]
+#[derive(Deserialize, Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     #[serde(default)]
@@ -103,15 +106,17 @@ pub struct Snapshot {
     pub metrics: Vec<Metric>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Sensor {
+    #[serde(default)]
+    pub hardware_type: String,
     pub hardware_name: String,
     pub sensor_type: String,
     pub sensor_name: String,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 pub struct Metric {
     #[serde(default)]
     pub icon: Option<String>,
@@ -121,17 +126,71 @@ pub struct Metric {
     pub key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryLists {
     pub standby_bytes: u64,
     pub modified_bytes: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanResult {
     pub freed_bytes: u64,
+}
+
+pub type Message = Request<serde_json::Value>;
+pub type Reply = Response<serde_json::Value>;
+
+impl Message {
+    pub fn validate(&self, allowed: &[i32]) -> Result<(), (i32, &'static str)> {
+        if self.version != VERSION {
+            return Err((2, "Unsupported protocol version."));
+        }
+        let bytes = self.request_id.as_bytes();
+        if bytes.len() != 36
+            || !bytes.iter().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    *b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+            || bytes.iter().all(|b| matches!(b, b'-' | b'0'))
+        {
+            return Err((3, "Invalid request ID."));
+        }
+        if !allowed.contains(&self.command) {
+            return Err((4, "Unsupported command."));
+        }
+        Ok(())
+    }
+    pub fn fail(&self, code: i32, msg: &str) -> Reply {
+        Reply {
+            version: VERSION,
+            request_id: self.request_id.clone(),
+            command: self.command,
+            success: false,
+            error_code: code,
+            error_message: Some(msg.into()),
+            result: None,
+        }
+    }
+    pub fn reply<R>(&self, result: R) -> Response<R> {
+        Response {
+            version: VERSION,
+            request_id: self.request_id.clone(),
+            command: if self.command == SUBSCRIBE {
+                SNAPSHOT
+            } else {
+                self.command
+            },
+            success: true,
+            error_code: 0,
+            error_message: None,
+            result: Some(result),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +198,32 @@ mod tests {
     use super::*;
     use serde_json::json;
     const ID: &str = "d54b3f81-a309-4aad-9b8a-46c7fa13ae76";
+    #[test]
+    fn client_accepts_server_responses_only_on_the_correct_endpoint() {
+        let mut msg = Message {
+            version: VERSION,
+            request_id: ID.into(),
+            command: SUBSCRIBE,
+            payload: json!({}),
+        };
+        assert!(msg.validate(&[SUBSCRIBE]).is_ok());
+        assert_eq!(msg.validate(&[CLEAN, PING]).unwrap_err().0, 4);
+        let good = encode(&msg.reply(Snapshot::default())).unwrap();
+        assert!(msg.receive::<Snapshot>(good.as_slice()).is_ok());
+        let fail = encode(&msg.fail(6, "invalid")).unwrap();
+        assert_eq!(
+            msg.receive::<Snapshot>(fail.as_slice())
+                .unwrap_err()
+                .to_string(),
+            "invalid"
+        );
+        msg.request_id = "00000000-0000-0000-0000-000000000000".into();
+        assert_eq!(msg.validate(&[SUBSCRIBE]).unwrap_err().0, 3);
+        msg.request_id = "not-a-guid".into();
+        assert!(msg.validate(&[SUBSCRIBE]).is_err());
+        msg.version = 0;
+        assert_eq!(msg.validate(&[SUBSCRIBE]).unwrap_err().0, 2);
+    }
     #[test]
     fn byte_length_and_unicode() {
         let value = Request {

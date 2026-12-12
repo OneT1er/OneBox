@@ -23,7 +23,7 @@ mod timestamp;
 mod toast;
 mod translate;
 mod translated_image;
-mod wire;
+use onebox::wire;
 
 mod app;
 mod capture;

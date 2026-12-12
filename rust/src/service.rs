@@ -1,156 +1,17 @@
 use crate::{prefs, wire::*};
+use onebox::transport::Pipe;
 use serde_json::{Value, json};
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, Read, Write},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-    sync::mpsc::{self, Receiver, SyncSender},
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::{Duration, Instant},
 };
-use windows::{
-    Win32::{
-        Foundation::*,
-        Security::{Authorization::*, *},
-        Storage::FileSystem::*,
-        System::{Com::CoCreateGuid, IO::*, Threading::*},
-    },
-    core::{PWSTR, Result as WinResult},
-};
-
-struct Handle(HANDLE);
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
-fn user_sid() -> WinResult<String> {
-    unsafe {
-        let mut token = Handle(HANDLE::default());
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token.0)?;
-        let mut buf = [0usize; 64];
-        let mut length = 0;
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            Some(buf.as_mut_ptr().cast()),
-            size_of_val(&buf) as u32,
-            &mut length,
-        )?;
-        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
-        let mut text = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut text)?;
-        let sid = text.to_string().unwrap_or_default();
-        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
-        Ok(sid)
-    }
-}
-
-// Match PipeServerIdentityVerifier: validate the pipe object's owner before
-// sending any bytes. LocalSystem process handles need not be accessible.
-fn trusted(pipe: HANDLE) -> WinResult<bool> {
-    unsafe {
-        let mut owner = PSID::default();
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        GetSecurityInfo(
-            pipe,
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            Some(&mut owner),
-            None,
-            None,
-            None,
-            Some(&mut descriptor),
-        )
-        .ok()?;
-        let valid = !owner.0.is_null() && IsWellKnownSid(owner, WinLocalSystemSid).as_bool();
-        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-        Ok(valid)
-    }
-}
-
-struct Pipe {
-    file: File,
-    event: Handle,
-    deadline: Instant,
-}
-impl Pipe {
-    fn open(hardware: bool) -> io::Result<Self> {
-        let sid = user_sid().map_err(io::Error::other)?.replace('-', "_");
-        let suffix = if hardware { "Hardware" } else { "Command" };
-        let path = format!(r"\\.\pipe\OneBox.V{VERSION}.{sid}.{suffix}");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(FILE_FLAG_OVERLAPPED.0)
-            .security_qos_flags(SECURITY_IMPERSONATION.0)
-            .open(path)?;
-        if !trusted(HANDLE(file.as_raw_handle())).map_err(io::Error::other)? {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "服务身份验证失败",
-            ));
-        }
-        let event =
-            Handle(unsafe { CreateEventW(None, true, false, None) }.map_err(io::Error::other)?);
-        Ok(Self {
-            file,
-            event,
-            deadline: Instant::now() + Duration::from_secs(5),
-        })
-    }
-    fn transfer(
-        &mut self,
-        start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> WinResult<()>,
-    ) -> io::Result<usize> {
-        let handle = HANDLE(self.file.as_raw_handle());
-        let mut op = OVERLAPPED {
-            hEvent: self.event.0,
-            ..Default::default()
-        };
-        let mut bytes = 0;
-        let timeout = self
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u32;
-        if timeout == 0 {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        // The caller lends its buffer for this entire call. An overlapped
-        // request must finish even when cancellation races with completion.
-        unsafe {
-            ResetEvent(self.event.0).map_err(io::Error::other)?;
-            if let Err(e) = start(handle, &mut op)
-                && e.code() != ERROR_IO_PENDING.to_hresult()
-            {
-                return Err(io::Error::other(e));
-            }
-            if let Err(e) = GetOverlappedResultEx(handle, &op, &mut bytes, timeout, false) {
-                let _ = CancelIoEx(handle, Some(&op));
-                let _ = GetOverlappedResult(handle, &op, &mut bytes, true);
-                return Err(io::Error::other(e));
-            }
-        }
-        Ok(bytes as usize)
-    }
-}
-impl Read for Pipe {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.transfer(|h, op| unsafe { ReadFile(h, Some(buf), None, Some(op)) })
-    }
-}
-impl Write for Pipe {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.transfer(|h, op| unsafe { WriteFile(h, Some(buf), None, Some(op)) })
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
+use windows::Win32::System::Com::CoCreateGuid;
 fn connect(command: i32, payload: Value) -> io::Result<(Pipe, Request<Value>)> {
     let id = unsafe { CoCreateGuid() }.map_err(io::Error::other)?;
     let request = Request {
@@ -196,12 +57,31 @@ fn subscription(metrics: &str, interval: u32) -> Value {
         "minimumIntervalMilliseconds":interval.clamp(500,60000)})
 }
 
-fn listen(sender: &SyncSender<Option<Snapshot>>, backoff: &mut u64) -> io::Result<()> {
+pub struct Subscription {
+    rx: Receiver<Option<Snapshot>>,
+    stop: Arc<AtomicBool>,
+}
+impl Subscription {
+    pub fn try_recv(&self) -> Result<Option<Snapshot>, mpsc::TryRecvError> {
+        self.rx.try_recv()
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+fn listen(
+    stop: &Arc<AtomicBool>,
+    sender: &SyncSender<Option<Snapshot>>,
+    backoff: &mut u64,
+) -> io::Result<()> {
     let payload = subscription(
         &prefs::get("Monitor.Metrics").unwrap_or_default(),
         prefs::number("Temp.IntervalMs").unwrap_or(1000),
     );
     let (mut pipe, req) = connect(SUBSCRIBE, payload)?;
+    pipe.cancelled = Some(stop.clone());
     loop {
         pipe.deadline = Instant::now() + Duration::from_secs(75);
         let sample = req.receive::<Snapshot>(&mut pipe)?;
@@ -217,11 +97,13 @@ fn listen(sender: &SyncSender<Option<Snapshot>>, backoff: &mut u64) -> io::Resul
 
 // Only one subscription per GUI. On GUI exit the OS closes the pipe, and
 // the relay terminates its private collector. No sensor access on UI thread.
-pub fn monitor() -> Receiver<Option<Snapshot>> {
+pub fn monitor() -> Subscription {
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancelled = stop.clone();
     let (tx, rx) = mpsc::sync_channel(8);
     thread::spawn(move || {
         let mut backoff = 500;
-        while listen(&tx, &mut backoff).is_err() {
+        while !cancelled.load(Ordering::Acquire) && listen(&cancelled, &tx, &mut backoff).is_err() {
             if tx.send(None).is_err() {
                 break;
             }
@@ -229,7 +111,7 @@ pub fn monitor() -> Receiver<Option<Snapshot>> {
             backoff = (backoff * 2).min(30_000);
         }
     });
-    rx
+    Subscription { rx, stop }
 }
 pub fn catalog() -> io::Result<Snapshot> {
     let (mut pipe, req) = connect(
@@ -250,6 +132,9 @@ pub fn catalog() -> io::Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use onebox::transport::{trusted, user_sid};
+    use std::{fs::File, os::windows::io::AsRawHandle};
+    use windows::Win32::Foundation::HANDLE;
     #[test]
     fn selectors_keep_hardware_identity_but_not_display_overrides() {
         let value = subscription(

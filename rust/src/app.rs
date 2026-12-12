@@ -6,7 +6,6 @@ use crate::{
     panel::{self, Panel},
     prefs, screenshot, service, translate,
     view::{self, Action, Hit, View},
-    wire::Snapshot,
 };
 use std::{
     path::PathBuf,
@@ -93,7 +92,7 @@ pub struct App {
     clipboard: Option<clipboard::HistoryWorker>,
     translating: bool,
     selecting: bool,
-    sensors: Option<Receiver<Option<Snapshot>>>,
+    sensors: Option<service::Subscription>,
     sender: Sender<Event>,
     events: Receiver<Event>,
     drag: Option<Drag>,
