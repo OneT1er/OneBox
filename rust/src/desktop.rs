@@ -13,6 +13,9 @@ pub const SHOW_MESSAGE: u32 = WM_APP + 2;
 pub const AUDIO_CYCLE: i32 = 0xbfd2;
 pub const POWER_CYCLE: i32 = 0xbfd3;
 pub const FIRST_DEVICE: i32 = 0xb000;
+pub const TRANSLATE: i32 = 0xbfff;
+pub const IMAGE_TRANSLATE: i32 = 0xbfd1;
+pub const CLIPBOARD: i32 = 0xbfd0;
 
 pub fn monitor(hwnd: HWND) -> MONITORINFO {
     let mut info = MONITORINFO {
@@ -191,6 +194,17 @@ impl Hotkeys {
     pub fn refresh(&mut self, hwnd: HWND, devices: &[Device]) -> bool {
         self.clear(hwnd);
         let mut ok = true;
+        if prefs::module("Clipboard") {
+            ok &= self.register(hwnd, CLIPBOARD, prefs::number("Clipboard.Hotkey"));
+        }
+        if prefs::module("Translate") {
+            ok &= self.register(
+                hwnd,
+                IMAGE_TRANSLATE,
+                prefs::number("Screenshot.ImageTranslateHotkey"),
+            );
+            ok &= self.register(hwnd, TRANSLATE, Some(6 << 16 | 0x54));
+        }
         if prefs::module("Power") {
             ok &= self.register(hwnd, POWER_CYCLE, prefs::number("Power.CycleHotkey"));
         }

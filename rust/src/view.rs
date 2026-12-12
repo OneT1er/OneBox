@@ -30,6 +30,9 @@ pub enum Action {
     Mute,
     Clean,
     Monitor,
+    Clipboard,
+    Translate,
+    ImageTranslate,
     Slot(usize),
 }
 
@@ -53,6 +56,7 @@ pub struct View {
     pub power: bool,
     pub audio: bool,
     pub mem: bool,
+    pub tools: Vec<(Action, &'static str)>,
     pub launcher: Option<crate::launcher::Launcher>,
     pub plans: Vec<Plan>,
     pub devices: Vec<Device>,
@@ -68,7 +72,16 @@ pub struct View {
 
 impl View {
     pub fn load() -> Self {
+        let mut tools = Vec::new();
+        if prefs::module("Translate") {
+            tools.push((Action::Translate, "文本翻译"));
+            tools.push((Action::ImageTranslate, "图片翻译"));
+        }
+        if prefs::module("Clipboard") {
+            tools.push((Action::Clipboard, "剪贴板"));
+        }
         Self {
+            tools,
             temp: prefs::module("Temp"),
             power: prefs::module("Power"),
             audio: prefs::module("Audio"),
@@ -88,6 +101,7 @@ impl View {
             + if self.power { 52. } else { 0. }
             + if self.audio { 84. } else { 0. }
             + if self.mem { 88. } else { 0. }
+            + if self.tools.is_empty() { 0. } else { 42. }
             + if self.launcher.is_some() { 48. } else { 0. }
             + if self.status.is_some() { 28. } else { 0. }
     }
@@ -367,6 +381,24 @@ impl View {
             c.text("清理", clean, Heading, Center, 0xcecdfb);
             hits.push(Hit(clean, Action::Clean));
             y += 88.;
+        }
+        if !self.tools.is_empty() {
+            let step = 270. / self.tools.len() as f32;
+            for (i, &(action, label)) in self.tools.iter().enumerate() {
+                let tile = rect(8. + i as f32 * step, y, step - 6., 34.);
+                c.fill(
+                    tile,
+                    9.,
+                    if self.hover == Some(action) {
+                        RAISED
+                    } else {
+                        CARD
+                    },
+                );
+                c.text(label, tile, Heading, Center, 0xcecdfb);
+                hits.push(Hit(tile, action));
+            }
+            y += 42.;
         }
         if let Some(launcher) = &self.launcher {
             c.fill(rect(8., y, 264., 40.), 10., CARD);

@@ -1,25 +1,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
+mod clipboard;
 mod drawing;
+mod images;
 mod input;
 mod launcher;
 mod machine;
 mod panel;
 mod prefs;
 mod service;
+mod storage;
+mod translate;
 mod wire;
 
 mod app;
+mod capture;
 mod denoise;
 mod desktop;
 mod view;
+mod windows_ui;
 
 use app::App;
 use std::{cell::RefCell, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::*,
-        System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::*},
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
     core::{Error, HSTRING, PCWSTR, Result, w},
@@ -27,6 +33,7 @@ use windows::{
 
 thread_local! {static WINDOW:RefCell<Option<App>>=const {RefCell::new(None)};}
 const CLASS: PCWSTR = w!("OneBox.NativePanel");
+const ACTIVATE: PCWSTR = w!("Local\\OneBox-Activate");
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Win32 can synchronously re-enter this callback while a menu is open or
@@ -49,9 +56,14 @@ fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let name = if smoke.is_some() {
+            w!("OneBox.SmokePanel")
+        } else {
+            CLASS
+        };
         let class = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
-            lpszClassName: CLASS,
+            lpszClassName: name,
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
@@ -65,7 +77,7 @@ fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
         }
         let hwnd = CreateWindowExW(
             style,
-            CLASS,
+            name,
             w!("OneBox"),
             WS_POPUP,
             0,
@@ -91,6 +103,7 @@ fn run(smoke: Option<PathBuf>, with_service: bool) -> Result<i32> {
                 }
             }
         };
+        windows_ui::close_all();
         WINDOW.with(|cell| cell.take());
         let _ = DestroyWindow(hwnd);
         result
@@ -116,9 +129,12 @@ fn main() {
         let mutex = if diagnostic {
             None
         } else {
-            let m = CreateMutexW(None, false, w!("Local\\OneBox-Native-SingleInstance"))?;
+            let m = CreateMutexW(None, false, w!("Local\\OneBox-SingleInstance"))?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                if let Ok(window) = FindWindowW(CLASS, None) {
+                if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, ACTIVATE) {
+                    let _ = SetEvent(ev);
+                    let _ = CloseHandle(ev);
+                } else if let Ok(window) = FindWindowW(CLASS, None) {
                     let _ = PostMessageW(Some(window), desktop::SHOW_MESSAGE, WPARAM(0), LPARAM(0));
                 }
                 let _ = CloseHandle(m);

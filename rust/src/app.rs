@@ -1,10 +1,10 @@
 use crate::{
-    audio,
+    audio, clipboard,
     desktop::*,
     drawing::Canvas,
     machine,
     panel::{self, Panel},
-    prefs, service,
+    prefs, service, translate,
     view::{self, Action, Hit, View},
     wire::Snapshot,
 };
@@ -18,6 +18,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
+        System::Threading::{CreateEventW, WaitForSingleObject},
         UI::{
             Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*,
             WindowsAndMessaging::*,
@@ -27,12 +28,20 @@ use windows::{
 };
 
 enum Event {
+    Region(Result<Option<Vec<u8>>>),
+    Translated(translate::Outcome),
     Plans(Vec<machine::Plan>),
     Power(bool),
     Cache(Option<u64>),
     Clean(std::io::Result<u64>),
 }
 enum Command {
+    Region,
+    TranslateSettings,
+    Translate,
+    TranslateText,
+    TranslateImage,
+    Clipboard,
     Show,
     Exit,
     Lock,
@@ -63,6 +72,10 @@ pub struct App {
     audio: Option<audio::Audio>,
     tray: Option<Tray>,
     keys: Hotkeys,
+    activate: Option<HANDLE>,
+    clipboard: Option<clipboard::HistoryWorker>,
+    translating: bool,
+    selecting: bool,
     sensors: Option<Receiver<Option<Snapshot>>>,
     sender: Sender<Event>,
     events: Receiver<Event>,
@@ -119,6 +132,10 @@ impl App {
             audio,
             tray: None,
             keys: Hotkeys::default(),
+            activate: None,
+            clipboard: None,
+            translating: false,
+            selecting: false,
             sensors,
             sender,
             events,
@@ -142,6 +159,13 @@ impl App {
 
     pub fn init(&mut self) -> Result<()> {
         if self.smoke.is_none() {
+            self.activate = Some(unsafe { CreateEventW(None, false, false, crate::ACTIVATE)? });
+            if prefs::module("Clipboard") {
+                match clipboard::HistoryWorker::start() {
+                    Ok(worker) => self.clipboard = Some(worker),
+                    Err(_) => self.note("未能加载剪贴板历史，原文件已保留"),
+                }
+            }
             self.tray = Tray::new(self.hwnd).ok();
             if self.view.launcher.is_some() {
                 unsafe {
@@ -368,10 +392,38 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if self
+            .activate
+            .is_some_and(|h| unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 })
+        {
+            self.show();
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+        }
         let now = Instant::now();
         let mut redraw = self.panel.tick(now);
         while let Ok(event) = self.events.try_recv() {
             match event {
+                Event::Region(outcome) => {
+                    self.selecting = false;
+                    match outcome {
+                        Ok(Some(png)) => {
+                            if let Err(e) = self.start_translation(translate::Source::Image(png)) {
+                                self.error(e)
+                            }
+                        }
+                        Ok(None) => (),
+                        Err(e) => self.error(e),
+                    }
+                }
+                Event::Translated(result) => {
+                    self.translating = false;
+                    self.view.status = None;
+                    if let Err(e) = translate::show(self.hwnd, result) {
+                        self.error(e)
+                    }
+                }
                 Event::Plans(plans) => {
                     self.view.plans = plans;
                     self.plans_pending = false;
@@ -404,6 +456,9 @@ impl App {
             }
         }
         if now.saturating_duration_since(self.last_refresh) >= Duration::from_secs(1) {
+            if let Some(worker) = &self.clipboard {
+                worker.poll();
+            }
             let before = (self.view.volume, self.view.memory.map(|m| m.percent));
             self.refresh_readings();
             redraw |= self.panel.expanded()
@@ -494,6 +549,18 @@ impl App {
     fn menu(&mut self, source: Action) -> Result<()> {
         let mut menu = Popup::new()?;
         match source {
+            Action::Translate | Action::ImageTranslate => {
+                menu.item("框选图片翻译…", false, Command::Region)?;
+                menu.item("输入文本翻译…", false, Command::Translate)?;
+                menu.item(
+                    "翻译剪贴板文本  Ctrl+Shift+T",
+                    false,
+                    Command::TranslateText,
+                )?;
+                menu.item("翻译剪贴板图片", false, Command::TranslateImage)?;
+                menu.separator()?;
+                menu.item("百度翻译设置…", false, Command::TranslateSettings)?;
+            }
             Action::Power => {
                 for plan in &self.view.plans {
                     menu.item(&plan.name, plan.active, Command::Plan(plan.id))?;
@@ -567,6 +634,13 @@ impl App {
                     Command::ExpandManual,
                 )?;
                 menu.separator()?;
+                if self.clipboard.is_some() {
+                    menu.item("剪贴板历史", false, Command::Clipboard)?;
+                }
+                if prefs::module("Translate") {
+                    menu.item("文本翻译…", false, Command::Translate)?;
+                    menu.item("百度翻译设置…", false, Command::TranslateSettings)?;
+                }
                 if self.view.mem {
                     menu.item("清理内存", false, Command::Clean)?;
                     menu.item("选择清理项目…", false, Command::Options)?;
@@ -582,8 +656,60 @@ impl App {
         Ok(())
     }
 
+    fn start_translation(&mut self, source: translate::Source) -> Result<()> {
+        if self.translating {
+            self.note("正在翻译，请稍候");
+            return Ok(());
+        }
+        let Some(client) = translate::Client::load(self.hwnd)? else {
+            return Ok(());
+        };
+        self.translating = true;
+        self.note("正在翻译…");
+        let tx = self.sender.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::Translated(client.run(source)));
+        });
+        Ok(())
+    }
     fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Region => {
+                if self.selecting || self.translating {
+                    return Ok(());
+                }
+                let tx = self.sender.clone();
+                crate::capture::select(move |rect| {
+                    let image = rect.map(|r| crate::capture::grab(r)?.png()).transpose();
+                    let _ = tx.send(Event::Region(image));
+                })?;
+                self.selecting = true;
+            }
+            Command::Clipboard => {
+                if let Some(worker) = &self.clipboard {
+                    worker.show(self.hwnd)?
+                } else {
+                    self.note("剪贴板历史不可用")
+                }
+            }
+            Command::TranslateSettings => {
+                translate::settings(self.hwnd)?;
+            }
+            Command::Translate => {
+                if let Some(source) = translate::input_text(self.hwnd)? {
+                    self.start_translation(source)?
+                }
+            }
+            Command::TranslateText => match clipboard::read_text() {
+                Ok(text) if !text.trim().is_empty() => {
+                    self.start_translation(translate::Source::Text(text))?
+                }
+                _ => self.note("剪贴板中没有文本"),
+            },
+            Command::TranslateImage => match clipboard::read_image() {
+                Ok(data) => self.start_translation(translate::Source::Image(data))?,
+                _ => self.note("剪贴板中没有图片"),
+            },
             Command::Show => self.show(),
             Command::Exit => self.exit(0),
             Command::Toggle => self.panel.toggle(),
@@ -635,6 +761,9 @@ impl App {
     }
     fn hotkey(&mut self, id: i32) -> Result<()> {
         match id {
+            IMAGE_TRANSLATE if prefs::module("Translate") => self.command(Command::Region)?,
+            TRANSLATE if prefs::module("Translate") => self.command(Command::TranslateText)?,
+            CLIPBOARD => self.command(Command::Clipboard)?,
             AUDIO_CYCLE if !self.view.devices.is_empty() => {
                 let list = &self.view.devices;
                 let i = list
@@ -669,6 +798,9 @@ impl App {
     }
     fn click(&mut self, action: Action, x: f32) -> Result<()> {
         match action {
+            Action::ImageTranslate => self.command(Command::Region)?,
+            Action::Translate => self.command(Command::Translate)?,
+            Action::Clipboard => self.command(Command::Clipboard)?,
             Action::Slot(i) => {
                 if let Some(launcher) = &mut self.view.launcher {
                     if let Some(path) = launcher.paths.get(i) {
@@ -806,6 +938,7 @@ impl App {
                 }
             }
             WM_RBUTTONUP => match view::hit(&self.hits, x, y) {
+                Some(Action::Translate | Action::ImageTranslate) => self.menu(Action::Translate)?,
                 Some(Action::Slot(i)) => {
                     if let Some(launcher) = &mut self.view.launcher {
                         launcher.menu(self.hwnd, i)?;
@@ -870,6 +1003,9 @@ impl Drop for App {
     fn drop(&mut self) {
         self.keys.clear(self.hwnd);
         unsafe {
+            if let Some(h) = self.activate.take() {
+                let _ = CloseHandle(h);
+            }
             let _ = KillTimer(Some(self.hwnd), 1);
             let _ = KillTimer(Some(self.hwnd), 2);
         }

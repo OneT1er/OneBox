@@ -34,7 +34,7 @@ fn color(rgb: u32) -> D2D1_COLOR_F {
     }
 }
 
-struct Surface {
+pub(crate) struct Surface {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
@@ -42,6 +42,40 @@ struct Surface {
     size: SIZE,
 }
 impl Surface {
+    pub fn copy(source: HDC, area: RECT) -> Result<Self> {
+        let size = SIZE {
+            cx: area.right.saturating_sub(area.left),
+            cy: area.bottom.saturating_sub(area.top),
+        };
+        if size.cx <= 0 || size.cy <= 0 || size.cx as i64 * size.cy as i64 > 64 * 1024 * 1024 {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let dest = Self::new(size)?;
+        unsafe {
+            BitBlt(
+                dest.dc,
+                0,
+                0,
+                size.cx,
+                size.cy,
+                Some(source),
+                area.left,
+                area.top,
+                SRCCOPY,
+            )?;
+            GdiFlush().ok()?;
+        }
+        Ok(dest)
+    }
+    pub fn pixels(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.bits, (self.size.cx * self.size.cy * 4) as usize) }
+    }
+    pub fn png(self) -> Result<Vec<u8>> {
+        unsafe {
+            SelectObject(self.dc, self.old);
+        }
+        crate::images::png_from_bitmap(self.bitmap)
+    }
     fn new(size: SIZE) -> Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -319,6 +353,37 @@ impl Canvas {
             f.write_all(&field.to_le_bytes())?;
         }
         // Surface owns the 32bpp DIB for the duration of this read.
-        f.write_all(unsafe { std::slice::from_raw_parts(self.surface.bits, bytes as usize) })
+        f.write_all(self.surface.pixels())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grab_subrectangle_from_offscreen_dc() {
+        let source = Surface::new(SIZE { cx: 32, cy: 28 }).unwrap();
+        unsafe {
+            PatBlt(source.dc, 0, 0, 32, 28, BLACKNESS).ok().unwrap();
+            PatBlt(source.dc, 8, 4, 12, 10, WHITENESS).ok().unwrap();
+        }
+        let region = Surface::copy(
+            source.dc,
+            RECT {
+                left: 8,
+                top: 4,
+                right: 20,
+                bottom: 14,
+            },
+        )
+        .unwrap();
+        assert_eq!(region.pixels().len(), 480);
+        assert!(
+            region
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3] == [255, 255, 255])
+        );
     }
 }
