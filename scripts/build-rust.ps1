@@ -10,6 +10,7 @@ if ($Offline) { $options += '--offline' }
 if ($LASTEXITCODE) { throw "Rust build failed with status $LASTEXITCODE" }
 $out = Join-Path $target $profile
 Copy-Item -LiteralPath "$out\OneBoxHardware.exe" -Destination "$out\OneBox.Hardware.exe" -Force
+Copy-Item -LiteralPath "$out\OneBoxService.exe" -Destination "$out\OneBox.Service.exe" -Force
 $dotnet = Join-Path $env:ProgramFiles 'dotnet'
 $sdk = Join-Path $dotnet 'dotnet.exe'
 $provider = Join-Path $out 'provider'
@@ -22,6 +23,8 @@ $hostPack = Get-ChildItem -Directory -Path "$dotnet\packs\Microsoft.NETCore.App.
 Copy-Item -LiteralPath "$($hostPack.FullName)\runtimes\win-x64\native\nethost.dll" -Destination $provider -Force
 & "$out\OneBox.Hardware.exe" --startup-probe
 if ($LASTEXITCODE) { throw 'Could not load LibreHardwareMonitor bindings' }
+& "$out\OneBox.Service.exe" --startup-probe
+if ($LASTEXITCODE) { throw 'Service IPC probe failed' }
 $native = Join-Path $root 'src\AudioStudio\Native'
 if ((Get-FileHash -LiteralPath "$native\deep_filter_ladspa.dll").Hash -ne 'F97E34275EB884B6076A96D261683D2A43C6B2D97DDF9E346BC06F7C8057EB04') {
     throw 'Unexpected DeepFilterNet3 DLL. Check src/AudioStudio/Native/NOTICE.md'
