@@ -215,13 +215,12 @@ impl Page<'_> {
             return;
         }
         if ui.tab == 2 && i >= 8 {
-            const TIPS: [&str; 8] = [
+            const TIPS: [&str; machine::CLEAN_AREAS.len()] = [
                 "释放各进程的工作集（已加载到物理内存的代码与数据），把未使用的页面交还系统。",
                 "归还系统文件缓存：Windows 用来加速文件读取的内存被释放回可用池。",
                 "只清理低优先级的 standby 页（影响小、释放慢但稳定）。",
                 "清空整个 standby（备用）列表，包括所有优先级缓存的页面。",
                 "把已修改但尚未写回磁盘的脏页刷盘后转入可用列表。",
-                "刷新已修改的文件缓存页（与 Modified page list 的非分页部分对应）。",
                 "Windows 8.1 及以上：归还注册表配置单元的缓存内存。",
                 "Windows 10 及以上：合并相同内容的物理内存页（内存压缩 / 共享）。",
             ];
@@ -230,8 +229,8 @@ impl Page<'_> {
             }
             checkbox(c, 168., mid, on);
             c.text(&row.label, rect(192., y + 6., 200., 18.), Label, Left, TEXT);
-            if matches!(i, 11 | 12) {
-                risk(c, 280., y + 15.);
+            if machine::disruptive_option(&row.key) {
+                risk(c, 296., y + 15.);
             }
             c.text(
                 TIPS[i - 8],
@@ -628,9 +627,8 @@ impl Settings {
                     (10, 50.),
                     (11, 50.),
                     (12, 50.),
-                    (13, 64.),
-                    (14, 50.),
-                    (15, 64.),
+                    (13, 50.),
+                    (14, 64.),
                 ]);
             }
             3 => {

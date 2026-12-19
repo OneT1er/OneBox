@@ -1,5 +1,5 @@
 //! Host LibreHardwareMonitor only in the short-lived sensor helper.
-use super::{Reading, Result};
+use super::{Reading, Result, Scope};
 use libloading::Library;
 use onebox::wire::Sensor;
 use std::{ffi::c_void, path::Path, ptr};
@@ -105,9 +105,15 @@ impl Provider {
             Ok(Self { poll, _host: host })
         }
     }
-    pub fn read(&mut self, rows: &mut Vec<Reading>) -> Result<()> {
+    pub fn read(&mut self, scope: Scope, rows: &mut Vec<Reading>) -> Result<()> {
         rows.clear();
-        let status = unsafe { (self.poll)(1, (rows as *mut Vec<Reading>).cast(), Some(collect)) };
+        let status = unsafe {
+            (self.poll)(
+                scope as i32,
+                (rows as *mut Vec<Reading>).cast(),
+                Some(collect),
+            )
+        };
         if status == 0 {
             Ok(())
         } else {

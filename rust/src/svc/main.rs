@@ -3,22 +3,15 @@ mod memory;
 mod pipes;
 mod relay;
 mod sessions;
-use std::{
-    ffi::c_void,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use onebox::transport::Stop;
+use std::{ffi::c_void, sync::OnceLock};
 use windows::{
     Win32::{Foundation::*, System::Services::*},
     core::{PCWSTR, PWSTR, Result, w},
 };
 
 const NAME: PCWSTR = w!("OneBoxSvc");
-static STOP: AtomicBool = AtomicBool::new(false);
-type Cancel = Arc<AtomicBool>;
+static STOP: OnceLock<Stop> = OnceLock::new();
 unsafe extern "system" fn handler(
     event: u32,
     _kind: u32,
@@ -26,13 +19,18 @@ unsafe extern "system" fn handler(
     _ctx: *mut c_void,
 ) -> u32 {
     match event {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => STOP.store(true, Ordering::Release),
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            if let Some(stop) = STOP.get() {
+                stop.signal();
+            }
+        }
         SERVICE_CONTROL_INTERROGATE => {}
         _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
     }
     0
 }
 unsafe extern "system" fn service_main(_count: u32, _args: *mut PWSTR) {
+    let Some(stop) = STOP.get() else { return };
     let Ok(handle) = (unsafe { RegisterServiceCtrlHandlerExW(NAME, Some(handler), None) }) else {
         return;
     };
@@ -58,11 +56,10 @@ unsafe extern "system" fn service_main(_count: u32, _args: *mut PWSTR) {
     };
     report(SERVICE_RUNNING);
     let mut manager = sessions::Manager::default();
-    while !STOP.load(Ordering::Acquire) {
+    while !stop.is_set() {
         manager.refresh();
-        let next = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < next && !STOP.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(125));
+        if stop.wait(5000) {
+            break;
         }
     }
     report(SERVICE_STOP_PENDING);
@@ -78,6 +75,7 @@ fn run() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--hardware-probe") {
         return pipes::probe(true);
     }
+    let _ = STOP.set(Stop::new()?);
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: PWSTR(NAME.0.cast_mut()),

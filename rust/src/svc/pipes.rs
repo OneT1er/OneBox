@@ -1,16 +1,13 @@
-use super::{Cancel, memory, relay};
+use super::{memory, relay};
 use onebox::{
-    transport::{Handle, Pipe, token_sid, user_sid},
+    transport::{Handle, Pipe, Stop, token_sid, user_sid},
     wire::{self, CLEAN, MEMORY_LISTS, Message, PING, Reply, SUBSCRIBE, VERSION},
 };
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::windows::{fs::OpenOptionsExt, io::FromRawHandle},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -149,18 +146,16 @@ fn handle(pipe: &mut Pipe, expected: &str, allowed: &[i32], rate: &Mutex<Rate>) 
     };
     pipe.deadline = Instant::now() + Duration::from_secs(5);
     pipe.write_all(&wire::encode(&reply)?)?;
-    // Do not discard a short response with an immediate DisconnectNamedPipe.
-    // Bound the wait instead of relying on an untrusted client to drain it.
-    while Instant::now() < pipe.deadline && relay::connected(pipe) {
-        thread::sleep(Duration::from_millis(20));
-    }
+    // One request per connection. Wait for the peer to close after reading
+    // the reply, bounded by the same deadline and service stop event.
+    let _ = pipe.read(&mut [0]);
     Ok(())
 }
 fn serve(
     file: File,
     sid: &str,
     hardware: bool,
-    stop: Cancel,
+    stop: Arc<Stop>,
     rate: Arc<Mutex<Rate>>,
 ) -> io::Result<()> {
     let mut pipe = Pipe::new(file, Some(stop.clone()))?;
@@ -169,12 +164,12 @@ fn serve(
     } else {
         &[PING, CLEAN, MEMORY_LISTS]
     };
-    while !stop.load(Ordering::Acquire) {
+    while !stop.is_set() {
         pipe.deadline = Instant::now() + Duration::from_secs(86400);
         if pipe.accept().is_ok() {
             let _ = handle(&mut pipe, sid, allowed, &rate);
-        } else if !stop.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(250));
+        } else {
+            stop.wait(250);
         }
         unsafe {
             let _ = DisconnectNamedPipe(pipe.handle());
@@ -183,12 +178,12 @@ fn serve(
     Ok(())
 }
 pub struct Runtime {
-    stop: Cancel,
+    stop: Arc<Stop>,
     workers: Vec<JoinHandle<()>>,
 }
 impl Runtime {
-    pub fn start(sid: &str) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
+    pub fn start(sid: &str) -> WinResult<Self> {
+        let stop = Arc::new(Stop::new()?);
         let mut workers = Vec::new();
         for (hardware, kind) in [(false, "Command"), (true, "Hardware")] {
             let sid = sid.to_string();
@@ -199,7 +194,7 @@ impl Runtime {
             let cancel = stop.clone();
             workers.push(thread::spawn(move || {
                 let rate = Arc::new(Mutex::new(Rate::new()));
-                while !cancel.load(Ordering::Acquire) {
+                while !cancel.is_set() {
                     let files = (0..MAX)
                         .map(|n| endpoint(&name, &sid, n == 0, true))
                         .collect::<WinResult<Vec<_>>>();
@@ -213,22 +208,17 @@ impl Runtime {
                             }
                         });
                     } else {
-                        for _ in 0..10 {
-                            if cancel.load(Ordering::Acquire) {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(200));
-                        }
+                        cancel.wait(2000);
                     }
                 }
             }));
         }
-        Self { stop, workers }
+        Ok(Self { stop, workers })
     }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.signal();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
@@ -302,6 +292,54 @@ mod tests {
     #[test]
     fn isolated_ping() {
         probe(false).unwrap();
+    }
+    #[test]
+    fn stop_wakes_all_idle_listeners() {
+        let stop = Arc::new(Stop::new().unwrap());
+        let sid = user_sid().unwrap();
+        let gate = Arc::new(std::sync::Barrier::new(3));
+        let workers = (0..2)
+            .map(|_| {
+                let path = format!(r"\\.\pipe\OneBox.Probe.{:?}", unsafe {
+                    CoCreateGuid().unwrap()
+                });
+                let file = endpoint(&path, &sid, true, false).unwrap();
+                let stop = stop.clone();
+                let gate = gate.clone();
+                thread::spawn(move || {
+                    let mut pipe = Pipe::new(file, Some(stop)).unwrap();
+                    gate.wait();
+                    pipe.accept().unwrap_err()
+                })
+            })
+            .collect::<Vec<_>>();
+        gate.wait();
+        thread::sleep(Duration::from_millis(25));
+        stop.signal();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap().to_string(), "IPC stopped");
+        }
+    }
+    #[test]
+    fn timed_out_read_is_drained_before_pipe_reuse() {
+        let sid = user_sid().unwrap();
+        let path = format!(r"\\.\pipe\OneBox.Probe.{:?}", unsafe {
+            CoCreateGuid().unwrap()
+        });
+        let file = endpoint(&path, &sid, true, false).unwrap();
+        let mut server = Pipe::new(file, Some(Arc::new(Stop::new().unwrap()))).unwrap();
+        let mut client = OpenOptions::new().write(true).open(&path).unwrap();
+        server.accept().unwrap();
+        server.deadline = Instant::now() + Duration::from_millis(25);
+        let mut byte = [0];
+        assert_eq!(
+            server.read(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        server.deadline = Instant::now() + Duration::from_secs(2);
+        client.write_all(&[42]).unwrap();
+        server.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [42]);
     }
     #[test]
     fn reject_invalid_flags_and_limit_bursts() {

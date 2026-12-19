@@ -139,6 +139,7 @@ fn version_info(name: &str) -> Vec<u8> {
 }
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/OneBox.manifest");
     let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
     let mut res = vec![];
     let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
@@ -169,6 +170,14 @@ fn main() {
         let mut resources = Vec::new();
         if bin == "OneBox" {
             resources.extend_from_slice(&res);
+            // RT_MANIFEST, CREATEPROCESS_MANIFEST_RESOURCE_ID. Only the UI
+            // opts into the segment heap for transient chart allocations.
+            record(
+                &mut resources,
+                24,
+                1,
+                include_bytes!("assets/OneBox.manifest"),
+            );
         } else {
             record(&mut resources, 0, 0, &[]);
         }

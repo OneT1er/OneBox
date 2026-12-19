@@ -5,17 +5,12 @@ use onebox::{
 };
 use std::{
     io::{self, Write},
-    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 use windows::Win32::System::Pipes::PeekNamedPipe;
 
 pub fn connected(pipe: &Pipe) -> bool {
-    if pipe
-        .cancelled
-        .as_ref()
-        .is_some_and(|stop| stop.load(Ordering::Acquire))
-    {
+    if pipe.cancelled.as_ref().is_some_and(|stop| stop.is_set()) {
         return false;
     }
     unsafe { PeekNamedPipe(pipe.handle(), None, 0, None, None, None).is_ok() }

@@ -27,7 +27,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{GUID, Result, w},
+    core::{GUID, Result},
 };
 
 mod tray_menu;
@@ -428,21 +428,11 @@ impl App {
         let mut flags = machine::saved_flags();
         if auto {
             flags = machine::auto_flags(flags, prefs::enabled("AutoCleanAllowFreezes", false));
-        } else if flags & machine::DISRUPTIVE != 0 {
-            let answer = unsafe {
-                MessageBoxW(
-                    Some(self.hwnd),
-                    w!("清理全部备用列表或已修改页面可能引起短暂卡顿。是否继续？"),
-                    w!("OneBox · 内存清理"),
-                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
-                )
-            };
-            if answer != IDYES {
-                return;
-            }
         }
         if flags == 0 {
-            self.note("未选择清理项目");
+            if !auto {
+                self.note("未选择清理项目");
+            }
             return;
         }
         self.cleaning = true;
@@ -951,8 +941,8 @@ impl App {
             Action::Monitor => return self.command(Command::Settings(6)),
             Action::Clean => {
                 let flags = machine::saved_flags();
-                for (i, (_, name)) in machine::CLEAN_KEYS.iter().enumerate() {
-                    menu.item(name, flags & (1 << i) != 0, Command::CleanOption(i))?;
+                for (i, &(_, name, flag)) in machine::CLEAN_AREAS.iter().enumerate() {
+                    menu.item(name, flags & flag != 0, Command::CleanOption(i))?;
                 }
             }
             _ => {
@@ -1145,11 +1135,11 @@ impl App {
             Command::Clean => self.clean(false),
             Command::Options => self.menu(Action::Clean)?,
             Command::CleanOption(i) => {
-                let key = machine::CLEAN_KEYS[i].0;
-                prefs::set(
-                    &format!("Clean.{key}"),
-                    (machine::saved_flags() & (1 << i) == 0) as u8,
-                )?;
+                let (key, _, flag) = machine::CLEAN_AREAS[i];
+                let enable = !prefs::enabled(key, flag & machine::DISRUPTIVE == 0);
+                if crate::settings::confirm_clean_option(self.hwnd, key, enable) {
+                    prefs::set(key, enable as u8)?;
+                }
             }
             Command::PowerOptions => open("powercfg.cpl")?,
             Command::SoundOptions => open("ms-settings:sound")?,

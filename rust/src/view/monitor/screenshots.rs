@@ -96,7 +96,7 @@ fn render() -> windows::core::Result<()> {
             value: tile.value(),
         });
         if matches!(i, 0 | 1 | 2 | 4) {
-            data.lock().unwrap().series.insert(key.into(), series);
+            data.write().unwrap().series.insert(key.into(), series);
         }
     }
     let windows = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap());

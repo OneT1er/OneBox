@@ -1,11 +1,10 @@
 use crate::{prefs, wire::*};
-use onebox::transport::Pipe;
+use onebox::transport::{Pipe, Stop};
 use serde_json::{Value, json};
 use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -78,7 +77,7 @@ impl Source {
     fn receive(
         &mut self,
         deadline: Instant,
-        stop: Option<&Arc<AtomicBool>>,
+        stop: Option<&Arc<Stop>>,
     ) -> io::Result<Option<Snapshot>> {
         match self {
             Self::Service(pipe, request) => {
@@ -86,15 +85,15 @@ impl Source {
                 pipe.deadline = deadline;
                 request.receive(pipe).map(Some)
             }
-            Self::Local(collector) => collector.next_while(deadline, || {
-                !stop.is_some_and(|s| s.load(Ordering::Acquire))
-            }),
+            Self::Local(collector) => {
+                collector.next_while(deadline, || !stop.is_some_and(|s| s.is_set()))
+            }
         }
     }
 }
 pub struct Subscription {
     rx: Receiver<Option<Snapshot>>,
-    stop: Arc<AtomicBool>,
+    stop: Option<Arc<Stop>>,
 }
 impl Subscription {
     pub fn try_recv(&self) -> Result<Option<Snapshot>, mpsc::TryRecvError> {
@@ -103,13 +102,15 @@ impl Subscription {
 }
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        if let Some(stop) = &self.stop {
+            stop.signal();
+        }
     }
 }
 fn listen(
-    stop: &Arc<AtomicBool>,
+    stop: &Arc<Stop>,
     sender: &SyncSender<Option<Snapshot>>,
-    backoff: &mut u64,
+    backoff: &mut u32,
     catalog: bool,
 ) -> io::Result<()> {
     let payload = if catalog {
@@ -143,22 +144,26 @@ pub fn preview() -> Subscription {
     subscribe(true)
 }
 fn subscribe(catalog: bool) -> Subscription {
-    let stop = Arc::new(AtomicBool::new(false));
-    let cancelled = stop.clone();
     let (tx, rx) = mpsc::sync_channel(8);
+    let Ok(event) = Stop::new() else {
+        let _ = tx.send(None);
+        return Subscription { rx, stop: None };
+    };
+    let stop = Arc::new(event);
+    let cancelled = stop.clone();
     thread::spawn(move || {
         let mut backoff = 500;
-        while !cancelled.load(Ordering::Acquire)
-            && listen(&cancelled, &tx, &mut backoff, catalog).is_err()
-        {
-            if tx.send(None).is_err() {
+        while !cancelled.is_set() && listen(&cancelled, &tx, &mut backoff, catalog).is_err() {
+            if tx.send(None).is_err() || cancelled.wait(backoff) {
                 break;
             }
-            thread::sleep(Duration::from_millis(backoff));
             backoff = (backoff * 2).min(30_000);
         }
     });
-    Subscription { rx, stop }
+    Subscription {
+        rx,
+        stop: Some(stop),
+    }
 }
 fn catalog_request() -> Value {
     json!({"selectedSensors":[],"includeCatalog":true,"minimumIntervalMilliseconds":500})
@@ -181,7 +186,7 @@ pub fn local_probe() -> io::Result<()> {
         .collect::<Vec<_>>()
         .join(";");
     let mut source = Source::local(subscription(&selection, 500))?;
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(Stop::new().map_err(io::Error::other)?);
     for _ in 0..2 {
         let sample = source
             .receive(Instant::now() + Duration::from_secs(25), Some(&stop))?
@@ -195,7 +200,7 @@ pub fn local_probe() -> io::Result<()> {
             sample.metrics.len()
         );
     }
-    stop.store(true, Ordering::Release);
+    stop.signal();
     if source.receive(Instant::now(), Some(&stop))?.is_some() {
         return Err(io::Error::other("本地监控未取消"));
     }

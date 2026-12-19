@@ -151,26 +151,37 @@ fn operations(flags: u8) -> impl Iterator<Item = Operation> {
     .into_iter()
     .filter_map(move |(mask, op)| (flags & mask != 0).then_some(op))
 }
+fn execute(flags: u8, mut perform: impl FnMut(Operation) -> bool) -> bool {
+    let mut succeeded = false;
+    let mut standby_cleared = false;
+    for op in operations(flags) {
+        // A successful full purge already includes low-priority pages.
+        if op == Operation::LowPriority && standby_cleared {
+            continue;
+        }
+        let ok = perform(op);
+        standby_cleared |= op == Operation::Standby && ok;
+        succeeded |= ok;
+    }
+    succeeded
+}
 pub fn clean(flags: u8) -> Option<CleanResult> {
+    use Operation::*;
     if flags == 0 {
         return None;
     }
     let before = available().ok()?;
     let _ = enable(w!("SeIncreaseQuotaPrivilege"));
     let _ = enable(w!("SeProfileSingleProcessPrivilege"));
-    let mut succeeded = false;
-    for op in operations(flags) {
-        use Operation::*;
-        succeeded |= match op {
-            WorkingSet => trim(),
-            Cache => unsafe { SetSystemFileCacheSize(usize::MAX, usize::MAX, 0).is_ok() },
-            Flush => set(SYSTEM_MEMORY_LIST, 3u32),
-            Standby => set(SYSTEM_MEMORY_LIST, 4u32),
-            LowPriority => set(SYSTEM_MEMORY_LIST, 5u32),
-            Registry => set(155, 0u32),
-            Combine => set(130, [0usize; 3]),
-        };
-    }
+    let succeeded = execute(flags, |op| match op {
+        WorkingSet => trim(),
+        Cache => unsafe { SetSystemFileCacheSize(usize::MAX, usize::MAX, 0).is_ok() },
+        Flush => set(SYSTEM_MEMORY_LIST, 3u32),
+        Standby => set(SYSTEM_MEMORY_LIST, 4u32),
+        LowPriority => set(SYSTEM_MEMORY_LIST, 5u32),
+        Registry => set(155, 0u32),
+        Combine => set(130, [0usize; 3]),
+    });
     if !succeeded {
         return None;
     }
@@ -193,6 +204,23 @@ mod tests {
         assert!(totals(&fields, 0).is_none());
         fields[5] = usize::MAX;
         assert!(totals(&fields, 4096).is_none());
+    }
+    #[test]
+    fn low_priority_is_only_redundant_after_a_successful_full_purge() {
+        use Operation::*;
+        for (flags, full_ok, expected) in [
+            (8 | 16 | 64, true, vec![Standby, Registry]),
+            (8 | 16, false, vec![Standby, LowPriority]),
+            (16, false, vec![LowPriority]),
+        ] {
+            let mut seen = vec![];
+            assert!(execute(flags, |op| {
+                seen.push(op);
+                op != Standby || full_ok
+            }));
+            assert_eq!(seen, expected);
+        }
+        assert!(!execute(8, |_| false));
     }
     #[test]
     fn flags_map_to_exactly_the_requested_actions_without_executing_them() {

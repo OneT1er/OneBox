@@ -41,7 +41,22 @@ fn read(path: PCWSTR, name: &str) -> Option<String> {
     }
 }
 
+pub const FLUSH_MODIFIED: &str = "Clean.FlushModified";
+
+// Use either explicit legacy selection until the user saves the merged switch.
+// A saved "0" takes precedence even if both old switches remain set.
+fn flush_modified(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    get(FLUSH_MODIFIED).or_else(|| {
+        ["Clean.ModifiedPageList", "Clean.ModifiedFileCache"]
+            .iter()
+            .any(|key| get(key).as_deref() == Some("1"))
+            .then(|| "1".into())
+    })
+}
 pub fn get(key: &str) -> Option<String> {
+    if key == FLUSH_MODIFIED {
+        return flush_modified(|k| read(APP, k));
+    }
     read(APP, key)
 }
 pub fn enabled(key: &str, default: bool) -> bool {
@@ -168,4 +183,30 @@ pub fn startup(on: bool) -> Result<()> {
         set("AutoStart.LastMethod", if svc { 3 } else { 1 })?;
     }
     set("AutoStart.Enabled", on as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn merged_modified_pages_respects_old_choices_and_later_disable() {
+        for old_page in [None, Some("0"), Some("1")] {
+            for old_file in [None, Some("0"), Some("1")] {
+                for saved in [None, Some("0"), Some("1")] {
+                    let value = flush_modified(|key| {
+                        match key {
+                            FLUSH_MODIFIED => saved,
+                            "Clean.ModifiedPageList" => old_page,
+                            "Clean.ModifiedFileCache" => old_file,
+                            _ => unreachable!(),
+                        }
+                        .map(str::to_owned)
+                    });
+                    let expected =
+                        saved.map_or(old_page == Some("1") || old_file == Some("1"), |s| s == "1");
+                    assert_eq!(value.as_deref() == Some("1"), expected);
+                }
+            }
+        }
+    }
 }

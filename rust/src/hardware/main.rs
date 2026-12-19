@@ -18,6 +18,46 @@ struct Subscription {
     selected_sensors: Option<Vec<Option<Sensor>>>,
     include_catalog: bool,
 }
+
+// Poll actions shared with the managed bridge. Never narrow an active
+// collector. An unresolved selection expands to a full scan before publishing.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scope {
+    Full = 1,
+    WithoutStorage = 3,
+    Summary = 4,
+}
+impl Subscription {
+    fn scope(&self) -> Scope {
+        match &self.selected_sensors {
+            Some(targets) if !self.include_catalog => {
+                if targets.iter().all(Option::is_none) {
+                    Scope::Summary
+                } else {
+                    Scope::WithoutStorage
+                }
+            }
+            _ => Scope::Full,
+        }
+    }
+    fn missing_target(&self, rows: &[Reading]) -> bool {
+        self.selected_sensors
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|target| {
+                !rows.iter().any(|row| {
+                    row.sensor.hardware_name == target.hardware_name
+                        && row.sensor.sensor_name == target.sensor_name
+                        && row
+                            .sensor
+                            .sensor_type
+                            .eq_ignore_ascii_case(&target.sensor_type)
+                })
+            })
+    }
+}
 fn relevant(s: &Sensor) -> bool {
     match s.sensor_type.as_str() {
         "Temperature" => !contains(
@@ -123,23 +163,26 @@ fn snapshot(rows: &[Reading], sub: &Subscription) -> Snapshot {
     let mut selected = vec![catalog; rows.len()];
     if !catalog && let Some(choices) = &sub.selected_sensors {
         for target in choices.iter().flatten() {
-            let mut matches = rows.iter().enumerate().filter(|(_, r)| {
-                r.sensor.sensor_name == target.sensor_name
-                    && r.sensor
-                        .sensor_type
-                        .eq_ignore_ascii_case(&target.sensor_type)
-                    && relevant(&r.sensor)
-            });
-            let Some((first, _)) = matches.clone().next() else {
+            let mut matches = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    r.sensor.sensor_name == target.sensor_name
+                        && r.sensor
+                            .sensor_type
+                            .eq_ignore_ascii_case(&target.sensor_type)
+                        && relevant(&r.sensor)
+                })
+                .peekable();
+            let Some((first, row)) = matches.next() else {
                 continue;
             };
-            if let Some((index, _)) = matches
-                .clone()
-                .find(|(_, r)| r.sensor.hardware_name == target.hardware_name)
+            if row.sensor.hardware_name == target.hardware_name || matches.peek().is_none() {
+                selected[first] = true;
+            } else if let Some((index, _)) =
+                matches.find(|(_, r)| r.sensor.hardware_name == target.hardware_name)
             {
                 selected[index] = true;
-            } else if matches.nth(1).is_none() {
-                selected[first] = true;
             }
         }
     }
@@ -203,9 +246,14 @@ fn run() -> Result<()> {
         Duration::from_millis(sub.minimum_interval_milliseconds.clamp(500, 60000) as u64);
     let mut provider = provider::Provider::new(&folder)?;
     let mut rows = Vec::new();
+    let mut scope = sub.scope();
     loop {
         let start = std::time::Instant::now();
-        provider.read(&mut rows)?;
+        provider.read(scope, &mut rows)?;
+        if scope == Scope::WithoutStorage && sub.missing_target(&rows) {
+            scope = Scope::Full;
+            provider.read(scope, &mut rows)?;
+        }
         let frame = wire::encode(&request.reply(snapshot(&rows, &sub)))?;
         if let Err(e) = stdout.write_all(&frame).and_then(|_| stdout.flush()) {
             if e.kind() == io::ErrorKind::BrokenPipe {
@@ -230,6 +278,26 @@ mod tests {
             },
             value,
         }
+    }
+    #[test]
+    fn catalog_and_missing_devices_require_a_full_scan() {
+        let rows = [row("Cpu", "Ryzen", "Temperature", "Package", 48.)];
+        let mut sub = Subscription::default();
+        assert_eq!(sub.scope(), Scope::Full);
+        sub.selected_sensors = Some(vec![]);
+        assert_eq!(sub.scope(), Scope::Summary);
+        sub.include_catalog = true;
+        assert_eq!(sub.scope(), Scope::Full);
+        sub.include_catalog = false;
+        sub.selected_sensors = Some(vec![None, Some(rows[0].sensor.clone())]);
+        assert_eq!(sub.scope(), Scope::WithoutStorage);
+        assert!(!sub.missing_target(&rows));
+        assert!(sub.missing_target(&[]));
+        sub.selected_sensors = Some(vec![Some(Sensor {
+            hardware_name: "NVMe".into(),
+            ..rows[0].sensor.clone()
+        })]);
+        assert!(sub.missing_target(&rows));
     }
     #[test]
     fn empty_selection_keeps_real_summary_without_hotspot_or_metadata() {
@@ -285,5 +353,8 @@ mod tests {
         let s = snapshot(&rows, &sub(targets));
         assert_eq!(s.metrics.len(), 2);
         assert_eq!(s.metrics[0].value, Some(1300.));
+        let gpu = snapshot(&rows, &sub(vec![Some(rows[1].sensor.clone())]));
+        assert_eq!(gpu.metrics.len(), 1);
+        assert_eq!(gpu.metrics[0].value, Some(1000.));
     }
 }

@@ -140,15 +140,8 @@ fn page(index: usize) -> Vec<Row> {
                 toggle("自动清理时允许危险项", "AutoCleanAllowFreezes", false),
                 caption("要清理的内存区域"),
             ];
-            for i in [0, 1, 4, 3, 2, 5, 6, 7] {
-                let (key, name) = machine::CLEAN_KEYS[i];
-                let safe = machine::DISRUPTIVE & (1 << i) == 0;
-                let label = match i {
-                    2 => "已修改页列表",
-                    7 => "合并相同内存页",
-                    _ => name,
-                };
-                rows.push(toggle(label, &format!("Clean.{key}"), safe));
+            for (key, name, flag) in machine::CLEAN_AREAS {
+                rows.push(toggle(name, key, flag & machine::DISRUPTIVE == 0));
             }
             rows
         }
@@ -508,10 +501,7 @@ impl Settings {
         let old = self.read(&key);
         let next = match row.kind {
             Toggle => {
-                if old != "1"
-                    && matches!(key.as_str(), "Clean.StandbyList" | "Clean.ModifiedPageList")
-                    && !confirm(f.hwnd, "清理此区域可能导致系统短暂卡顿，确定启用？")
-                {
+                if !confirm_clean_option(f.hwnd, &key, old != "1") {
                     return Ok(());
                 }
                 Some(if old == "1" { "0".into() } else { "1".into() })
@@ -632,6 +622,14 @@ impl Settings {
     fn limit(&self) -> f32 {
         (self.extent - (BOTTOM - TOP)).max(0.)
     }
+}
+pub(crate) fn confirm_clean_option(hwnd: HWND, key: &str, enable: bool) -> bool {
+    !enable
+        || !machine::disruptive_option(key)
+        || confirm(
+            hwnd,
+            "清理此区域可能导致系统短暂卡顿。启用后，手动清理时不再询问。确定启用？",
+        )
 }
 fn confirm(hwnd: HWND, body: &str) -> bool {
     unsafe {
@@ -943,6 +941,25 @@ pub fn preview(dir: &std::path::Path, snapshot: Option<Snapshot>) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_disruptive_areas_need_confirmation_when_enabled() {
+        let rows = page(2);
+        let areas = &rows[8..];
+        assert_eq!(areas.len(), 7);
+        assert_eq!(
+            areas.iter().filter(|r| r.label == "已修改页列表").count(),
+            1
+        );
+        for row in areas {
+            let risky = matches!(
+                row.key.as_str(),
+                "Clean.StandbyList" | prefs::FLUSH_MODIFIED
+            );
+            assert_eq!(machine::disruptive_option(&row.key), risky);
+            assert_eq!(row.default == "0", risky);
+            assert!(confirm_clean_option(HWND::default(), &row.key, false));
+        }
+    }
     #[test]
     fn validate_bounds_and_preserve_selector() {
         let kind = Integer(500, 60000, "ms");

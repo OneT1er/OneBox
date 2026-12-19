@@ -4,11 +4,11 @@ use crate::wire::VERSION;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
+    sync::Arc,
     time::{Duration, Instant},
 };
 use windows::{
@@ -26,6 +26,29 @@ impl Drop for Handle {
         unsafe {
             let _ = CloseHandle(self.0);
         }
+    }
+}
+
+// A manual-reset event wakes all pending operations sharing the same lifetime.
+pub struct Stop(OwnedHandle);
+impl Stop {
+    pub fn new() -> WinResult<Self> {
+        let event = unsafe { CreateEventW(None, true, false, None) }?;
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(event.0) }))
+    }
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
+    pub fn signal(&self) {
+        unsafe {
+            let _ = SetEvent(self.handle());
+        }
+    }
+    pub fn wait(&self, milliseconds: u32) -> bool {
+        unsafe { WaitForSingleObject(self.handle(), milliseconds) != WAIT_TIMEOUT }
+    }
+    pub fn is_set(&self) -> bool {
+        self.wait(0)
     }
 }
 
@@ -83,7 +106,7 @@ pub struct Pipe {
     file: File,
     event: Handle,
     pub deadline: Instant,
-    pub cancelled: Option<Arc<AtomicBool>>,
+    pub cancelled: Option<Arc<Stop>>,
 }
 impl Pipe {
     pub fn open(hardware: bool) -> io::Result<Self> {
@@ -106,7 +129,7 @@ impl Pipe {
     pub fn handle(&self) -> HANDLE {
         HANDLE(self.file.as_raw_handle())
     }
-    pub fn new(file: File, cancelled: Option<Arc<AtomicBool>>) -> io::Result<Self> {
+    pub fn new(file: File, cancelled: Option<Arc<Stop>>) -> io::Result<Self> {
         let event =
             Handle(unsafe { CreateEventW(None, true, false, None) }.map_err(io::Error::other)?);
         Ok(Self {
@@ -129,6 +152,9 @@ impl Pipe {
         if self.deadline <= Instant::now() {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        if self.cancelled.as_ref().is_some_and(|stop| stop.is_set()) {
+            return Err(io::Error::other("IPC stopped"));
+        }
         // The caller lends its buffer for this entire call. An overlapped
         // request must finish even when cancellation races with completion.
         unsafe {
@@ -140,32 +166,29 @@ impl Pipe {
                 if e.code() != ERROR_IO_PENDING.to_hresult() {
                     return Err(io::Error::other(e));
                 }
-            }
-            loop {
                 let timeout = self
                     .deadline
                     .saturating_duration_since(Instant::now())
                     .as_millis()
-                    .min(250) as u32;
-                let cause = if self
-                    .cancelled
-                    .as_ref()
-                    .is_some_and(|v| v.load(Ordering::Acquire))
-                {
-                    io::Error::other("IPC stopped")
-                } else if timeout == 0 {
-                    io::ErrorKind::TimedOut.into()
+                    .min((INFINITE - 1) as u128) as u32;
+                let result = if let Some(stop) = &self.cancelled {
+                    WaitForMultipleObjects(&[self.event.0, stop.handle()], false, timeout)
                 } else {
-                    match GetOverlappedResultEx(handle, &op, &mut bytes, timeout, false) {
-                        Ok(()) => return Ok(bytes as usize),
-                        Err(e) if e.code() == WIN32_ERROR(WAIT_TIMEOUT.0).to_hresult() => continue,
-                        Err(e) => io::Error::other(e),
-                    }
+                    WaitForSingleObject(self.event.0, timeout)
                 };
-                let _ = CancelIoEx(handle, Some(&op));
-                let _ = GetOverlappedResult(handle, &op, &mut bytes, true);
-                return Err(cause);
+                if result != WAIT_OBJECT_0 {
+                    let cause = match result {
+                        WAIT_TIMEOUT => io::ErrorKind::TimedOut.into(),
+                        WAIT_FAILED => io::Error::last_os_error(),
+                        _ => io::Error::other("IPC stopped"),
+                    };
+                    let _ = CancelIoEx(handle, Some(&op));
+                    let _ = GetOverlappedResult(handle, &op, &mut bytes, true);
+                    return Err(cause);
+                }
             }
+            GetOverlappedResult(handle, &op, &mut bytes, false).map_err(io::Error::other)?;
+            Ok(bytes as usize)
         }
     }
     pub fn accept(&mut self) -> io::Result<()> {

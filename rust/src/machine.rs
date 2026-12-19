@@ -91,29 +91,32 @@ pub fn memory() -> Result<Memory> {
     })
 }
 
-pub const CLEAN_KEYS: [(&str, &str); 8] = [
-    ("WorkingSet", "进程工作集"),
-    ("SystemFileCache", "系统文件缓存"),
-    ("ModifiedPageList", "已修改页面"),
-    ("StandbyList", "全部备用列表"),
-    ("StandbyListNoPrio", "低优先级备用列表"),
-    ("ModifiedFileCache", "已修改文件缓存"),
-    ("RegistryCache", "注册表缓存"),
-    ("CombineMemoryLists", "合并内存列表"),
+// Wire flags are stable across UI reordering. Bit 32 was a second name for bit 4.
+pub const CLEAN_AREAS: [(&str, &str, u8); 7] = [
+    ("Clean.WorkingSet", "进程工作集", 1),
+    ("Clean.SystemFileCache", "系统文件缓存", 2),
+    ("Clean.StandbyListNoPrio", "低优先级备用列表", 16),
+    ("Clean.StandbyList", "全部备用列表", 8),
+    (prefs::FLUSH_MODIFIED, "已修改页列表", 4),
+    ("Clean.RegistryCache", "注册表缓存", 64),
+    ("Clean.CombineMemoryLists", "合并相同内存页", 128),
 ];
-pub const DISRUPTIVE: u8 = 0b1100;
+pub const DISRUPTIVE: u8 = 4 | 8 | 32;
+
+pub fn disruptive_option(key: &str) -> bool {
+    CLEAN_AREAS
+        .iter()
+        .any(|&(k, _, flag)| k == key && flag & DISRUPTIVE != 0)
+}
 
 pub fn saved_flags() -> u8 {
-    CLEAN_KEYS
-        .iter()
-        .enumerate()
-        .fold(0, |flags, (i, (key, _))| {
-            if prefs::enabled(&format!("Clean.{key}"), DISRUPTIVE & (1 << i) == 0) {
-                flags | (1 << i)
-            } else {
-                flags
-            }
-        })
+    CLEAN_AREAS.into_iter().fold(0, |flags, (key, _, flag)| {
+        if prefs::enabled(key, flag & DISRUPTIVE == 0) {
+            flags | flag
+        } else {
+            flags
+        }
+    })
 }
 
 pub fn auto_flags(flags: u8, allow_freezes: bool) -> u8 {
@@ -128,10 +131,17 @@ pub fn auto_flags(flags: u8, allow_freezes: bool) -> u8 {
 mod tests {
     use super::*;
     #[test]
+    fn visible_areas_keep_the_original_service_bits_without_the_flush_alias() {
+        assert_eq!(
+            CLEAN_AREAS.map(|(_, _, mask)| mask),
+            [1, 2, 16, 8, 4, 64, 128]
+        );
+    }
+    #[test]
     fn unattended_cleanup_preserves_user_selection_and_excludes_disruptive_flags() {
         for flags in 0u8..=255 {
             assert_eq!(auto_flags(flags, true), flags);
-            assert_eq!(auto_flags(flags, false), flags & 0xf3);
+            assert_eq!(auto_flags(flags, false), flags & 0xd3);
         }
     }
     #[test]

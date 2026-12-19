@@ -417,6 +417,42 @@ impl Canvas {
             );
         }
     }
+    // Batch a trace into one geometry. Thousands of separate DrawLine calls
+    // during a pan cause large transient allocations on the software target.
+    // A false flag starts a new figure, preserving breaks and isolated readings.
+    pub fn polyline(
+        &self,
+        points: impl Iterator<Item = (f32, f32, bool)>,
+        width: f32,
+        rgb: u32,
+    ) -> Result<()> {
+        unsafe {
+            let path = self.target.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.SetSegmentFlags(D2D1_PATH_SEGMENT_FORCE_ROUND_LINE_JOIN);
+            let mut open = false;
+            for (x, y, connected) in points {
+                let p = Vector2 { X: x, Y: y };
+                if open && connected {
+                    sink.AddLine(p);
+                } else {
+                    if open {
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    }
+                    sink.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
+                    open = true;
+                    self.fill(rect(x - 1.8, y - 1.8, 3.6, 3.6), 1.8, rgb);
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            sink.Close()?;
+            self.brush.SetColor(&color(rgb));
+            self.target.DrawGeometry(&path, &self.brush, width, None);
+        }
+        Ok(())
+    }
     pub fn measure(&self, text: &str, style: Font, width: f32) -> (f32, f32) {
         unsafe {
             let mut metrics = DWRITE_TEXT_METRICS::default();

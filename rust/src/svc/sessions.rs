@@ -1,7 +1,7 @@
 use super::pipes::Runtime;
 use onebox::transport::{Handle, token_sid};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     ptr,
     time::{Duration, Instant},
 };
@@ -153,9 +153,11 @@ impl Manager {
             let key = (session.id, session.sid.clone());
             ids.insert(key.clone());
             sids.insert(session.sid.clone());
-            self.services
-                .entry(session.sid.clone())
-                .or_insert_with(|| Runtime::start(&session.sid));
+            if let Entry::Vacant(entry) = self.services.entry(session.sid.clone())
+                && let Ok(runtime) = Runtime::start(&session.sid)
+            {
+                entry.insert(runtime);
+            }
             let launch = self.launches.entry(key).or_default();
             let now = Instant::now();
             if launch.due(now) {
