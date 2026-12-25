@@ -122,7 +122,7 @@ pub static APPLE_LIGHT: Theme = Theme {
     bg: 0xf2f2f7,
     sidebar: 0xe9e9ef,
     card: 0xffffff,
-    raised: 0xf2f2f7,
+    raised: 0xebebf0,
     hover: 0xe5e5ea,
     selected: 0xffffff,
     border: 0xe0e0e6,

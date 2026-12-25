@@ -374,7 +374,7 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
         }
         ui::scrollbar(
             c,
-            rect(x + l.width - 5., y + 6., 3., h - 12.),
+            rect(x + l.width - 5., y + 5., 3., h - 10.),
             m.first as f32 * ROW,
             rows.len() as f32 * ROW,
         );

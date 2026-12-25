@@ -405,7 +405,7 @@ impl Picker {
             } else {
                 format!("当前暂不可用 — {}", source(id))
             };
-            c.fill(r, t().control_radius, t().raised);
+            ui::field(c, r, "", "", over(f, r));
             c.text(&title, rect(24., 206., 348., 32.), Label, Left, t().text);
             c.symbol("ChevronDown", rect(382., 216., 12., 12.), t().soft);
             self.hits.push((r, Action::Sensor));
