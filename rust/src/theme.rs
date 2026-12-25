@@ -168,7 +168,7 @@ pub static APPLE_DARK: Theme = Theme {
     card: 0x2c2c2e,
     raised: 0x3a3a3c,
     hover: 0x444446,
-    selected: 0x636366,
+    selected: 0x48484a,
     border: 0x38383a,
     outline: 0x48484a,
     well: 0x1c1c1e,
