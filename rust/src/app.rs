@@ -1372,7 +1372,7 @@ impl App {
             WM_SETTINGCHANGE => {
                 if crate::theme::reload() {
                     crate::windows_ui::redraw_all();
-                    self.render()?;
+                    self.position(false)?;
                 }
                 return Ok(None);
             }
