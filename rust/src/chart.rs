@@ -1,3 +1,4 @@
+use crate::theme::t;
 use crate::{
     drawing::{Align::*, Canvas, Font::*, rect},
     history::{Data, Segment, Series},
@@ -19,11 +20,15 @@ const RANGES: [(&str, i64); 8] = [
     ("全天", 86400),
 ];
 const COLORS: [u32; 8] = [
-    0xaaa8ff, 0x70d9c4, 0xe8b25a, 0x86bdeb, 0xe59aa6, 0x6fcf97, 0xb989dc, 0xe5c798,
+    t().accent_text,
+    t().series[1],
+    t().warn,
+    t().info,
+    t().danger,
+    t().success,
+    t().series[5],
+    t().series[2],
 ];
-const TEXT: u32 = 0xf2f1fa;
-const SOFT: u32 = 0xa9a6c4;
-const GRID: u32 = 0x3a3650;
 const LEFT: f32 = 66.;
 const WIDTH: f32 = 726.;
 const BOTTOM: f32 = 479.;
@@ -282,21 +287,21 @@ impl Content for Chart {
     }
     fn draw(&mut self, c: &Canvas, f: Frame) {
         f.header(c, "Performance", "性能趋势");
-        c.fill(rect(14., 40., 580., 34.), 8., 0x211e2c);
+        c.fill(rect(14., 40., 580., 34.), 8., t().card);
         for (i, (name, _)) in RANGES.iter().enumerate() {
             let x = 16. + 72. * i as f32;
             let r = rect(x, 42., 72., 30.);
             if self.range == i {
-                c.fill(r, 6., GRID)
+                c.fill(r, 6., t().selected)
             } else if f.over(x, 42., 72., 30.) {
-                c.fill(r, 6., 0x322e44)
+                c.fill(r, 6., t().hover)
             }
             c.text(
                 name,
                 r,
                 Label,
                 Center,
-                if self.range == i { TEXT } else { SOFT },
+                if self.range == i { t().text } else { t().soft },
             );
         }
         let (from, to) = self.bounds();
@@ -306,14 +311,14 @@ impl Content for Chart {
                 rect(590., 0., 220., 40.),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
             c.text(
                 &format!("{} – {}", clock(from), clock(to)),
                 rect(598., 40., RESET_X - 602., 34.),
                 Small,
                 Center,
-                TEXT,
+                t().text,
             );
             f.button(c, rect(RESET_X, 42., 88., 30.), "恢复实时", false);
         } else {
@@ -322,7 +327,7 @@ impl Content for Chart {
                 rect(600., 40., 246., 34.),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
         }
         let top = self.top();
@@ -348,18 +353,18 @@ impl Content for Chart {
         let y = |v: f32, temp: bool| {
             BOTTOM - (v / if temp { 100. } else { max_rpm }).clamp(0., 1.) * (BOTTOM - top)
         };
-        c.fill(rect(14., top - 6., 832., 552. - top), 10., 0x211e2c);
+        c.fill(rect(14., top - 6., 832., 552. - top), 10., t().card);
         let fan = self.lines.iter().any(|s| !s.temp);
         for i in 0..=5 {
             let n = i as f32 * 20.;
             let yy = y(n, true);
-            c.line((LEFT, yy), (LEFT + WIDTH, yy), 0.7, GRID);
+            c.line((LEFT, yy), (LEFT + WIDTH, yy), 0.7, t().selected);
             c.text(
                 &format!("{n}°"),
                 rect(19., yy - 9., 39., 18.),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
             if fan {
                 c.text(
@@ -367,7 +372,7 @@ impl Content for Chart {
                     rect(798., yy - 9., 47., 18.),
                     Small,
                     Left,
-                    SOFT,
+                    t().soft,
                 );
             }
         }
@@ -375,7 +380,7 @@ impl Content for Chart {
             let warn = y(self.warn, true);
             for i in 0..72 {
                 let xx = LEFT + 10. * i as f32;
-                c.line((xx, warn), (xx + 5., warn), 1., 0x795950)
+                c.line((xx, warn), (xx + 5., warn), 1., t().warn_surface)
             }
         }
         for i in 0..=6 {
@@ -386,26 +391,26 @@ impl Content for Chart {
                 rect(xx - 36., BOTTOM + 24., 72., 20.),
                 Small,
                 Center,
-                SOFT,
+                t().soft,
             );
         }
         for (i, series) in self.lines.iter().enumerate() {
             let hidden = self.hidden.contains(&series.key);
             let color = if hidden {
-                0x6f6b8c
+                t().disabled
             } else {
                 COLORS[i % COLORS.len()]
             };
             let (xx, yy) = Self::chip(i);
             if yy < top {
-                c.fill(rect(xx, yy, 161., 26.), 6., GRID);
+                c.fill(rect(xx, yy, 161., 26.), 6., t().selected);
                 c.fill(
                     rect(xx + 1., yy + 1., 159., 24.),
                     5.,
                     if f.over(xx, yy, 161., 26.) {
-                        0x322e44
+                        t().hover
                     } else {
-                        0x17151f
+                        t().bg
                     },
                 );
                 c.fill(rect(xx + 9., yy + 9., 8., 8.), 4., color);
@@ -414,7 +419,7 @@ impl Content for Chart {
                     rect(xx + 23., yy, 83., 26.),
                     Label,
                     Left,
-                    if hidden { SOFT } else { TEXT },
+                    if hidden { t().soft } else { t().text },
                 );
                 let v = series
                     .points
@@ -426,7 +431,13 @@ impl Content for Chart {
                     || "--".to_owned(),
                     |p| format!("{:.0}{}", p.value, if series.temp { "°" } else { " rpm" }),
                 );
-                c.text(&value, rect(xx + 104., yy, 51., 26.), Small, Right, SOFT);
+                c.text(
+                    &value,
+                    rect(xx + 104., yy, 51., 26.),
+                    Small,
+                    Right,
+                    t().soft,
+                );
             }
             if hidden {
                 continue;
@@ -464,7 +475,7 @@ impl Content for Chart {
                 rect(LEFT, top, WIDTH, BOTTOM - top),
                 Brand,
                 Center,
-                SOFT,
+                t().soft,
             );
         }
         for seg in &self.apps {
@@ -486,20 +497,20 @@ impl Content for Chart {
             }
         }
         if hover {
-            c.line((f.x, top), (f.x, BOTTOM + 16.), 1., SOFT);
+            c.line((f.x, top), (f.x, BOTTOM + 16.), 1., t().soft);
             let exe = self
                 .apps
                 .iter()
                 .find(|s| s.start <= at && at < s.end)
                 .map_or("", |s| s.exe.as_str());
             let xx = (f.x - 90.).clamp(LEFT, LEFT + WIDTH - 180.);
-            c.fill(rect(xx, top + 6., 180., 25.), 6., GRID);
+            c.fill(rect(xx, top + 6., 180., 25.), 6., t().selected);
             c.text(
                 &format!("{}  {exe}", clock(at)),
                 rect(xx + 6., top + 6., 168., 25.),
                 Small,
                 Center,
-                TEXT,
+                t().text,
             );
         }
     }

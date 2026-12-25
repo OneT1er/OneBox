@@ -532,6 +532,9 @@ impl App {
         if changed("App.FontFamily") {
             self.canvas = None;
         }
+        if changed(crate::theme::PREF) && crate::theme::reload() {
+            crate::windows_ui::redraw_all();
+        }
         self.sync_drop_target();
         if changed("UI.ShowClipboard") {
             self.clipboard = if prefs::module("Clipboard") {
@@ -1364,6 +1367,14 @@ impl App {
             WM_CLOSE => self.hide(),
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
                 self.position(false)?;
+            }
+            // Windows broadcasts this when the light or dark app mode changes.
+            WM_SETTINGCHANGE => {
+                if crate::theme::reload() {
+                    crate::windows_ui::redraw_all();
+                    self.render()?;
+                }
+                return Ok(None);
             }
             WM_MOUSEMOVE => {
                 self.motion(x, y)?;

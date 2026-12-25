@@ -41,6 +41,25 @@ fn read(path: PCWSTR, name: &str) -> Option<String> {
     }
 }
 
+/// Whether Windows apps use the light mode. Defaults to dark when unset.
+pub fn system_light() -> bool {
+    let mut value = 0u32;
+    let mut len = size_of::<u32>() as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut len),
+        )
+        .is_ok()
+            && value == 1
+    }
+}
+
 pub const FLUSH_MODIFIED: &str = "Clean.FlushModified";
 
 // Use either explicit legacy selection until the user saves the merged switch.

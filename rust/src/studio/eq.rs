@@ -1,4 +1,5 @@
 use super::{control::Shared, dsp::HZ};
+use crate::theme::t;
 use crate::{
     drawing::{Align::*, Canvas, Font::*, rect},
     windows_ui::{self, Content, Frame},
@@ -86,7 +87,7 @@ impl Content for Equalizer {
             rect(18., 44., 520., 28.),
             Label,
             Left,
-            0xa9a6c4,
+            t().soft,
         );
         f.button(
             c,
@@ -102,7 +103,7 @@ impl Content for Equalizer {
                 s.eq_preset == NAMES[i],
             );
         }
-        c.fill(rect(18., 122., 670., 194.), 9., 0x211e2c);
+        c.fill(rect(18., 122., 670., 194.), 9., t().card);
         for db in [-12, -6, 0, 6, 12] {
             let y = 218. - db as f32 * 6.5;
             c.text(
@@ -110,29 +111,29 @@ impl Content for Equalizer {
                 rect(20., y - 10., 24., 20.),
                 Small,
                 Right,
-                0xa9a6c4,
+                t().soft,
             );
             c.line(
                 (50., y),
                 (667., y),
                 1.,
-                if db == 0 { 0x6f6b8c } else { 0x3a3650 },
+                if db == 0 { t().disabled } else { t().selected },
             );
         }
         let mut prev = None;
         for (i, hz) in HZ.into_iter().enumerate() {
             let (x, y) = (66. + i as f32 * 66., 218. - 6.5 * s.bands[i]);
             if let Some(last) = prev {
-                c.line(last, (x, y), 2., 0xaaa9ff);
+                c.line(last, (x, y), 2., t().accent_text);
             }
             prev = Some((x, y));
             c.fill(
                 rect(x - 6., y - 6., 12., 12.),
                 6.,
                 if self.selected == Some(i) {
-                    0xf2f1fa
+                    t().text
                 } else {
-                    0xaaa9ff
+                    t().accent_text
                 },
             );
             let hz = if hz >= 1000. {
@@ -140,13 +141,13 @@ impl Content for Equalizer {
             } else {
                 hz.to_string()
             };
-            c.text(&hz, rect(x - 28., 320., 56., 22.), Small, Center, 0xa9a6c4);
+            c.text(&hz, rect(x - 28., 320., 56., 22.), Small, Center, t().soft);
             c.text(
                 &format!("{:+.1}", s.bands[i]),
                 rect(x - 28., 342., 56., 24.),
                 Heading,
                 Center,
-                0xf2f1fa,
+                t().text,
             );
         }
     }

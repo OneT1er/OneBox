@@ -1,3 +1,4 @@
+use crate::theme::t;
 use crate::{
     audio::Device,
     drawing::{Align::*, Canvas, Font::*, Rect, rect},
@@ -8,16 +9,6 @@ use crate::{
 };
 use std::time::Instant;
 mod monitor;
-
-const BG: u32 = 0x17151f;
-const CARD: u32 = 0x211e2c;
-const RAISED: u32 = 0x2b2839;
-const HOVER: u32 = 0x322e44;
-const BORDER: u32 = 0x2e2a3e;
-const TEXT: u32 = 0xf2f1fa;
-const SOFT: u32 = 0xa9a6c4;
-const PRIMARY: u32 = 0x8e8cd8;
-const WARN: u32 = 0xffac76;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -254,7 +245,7 @@ impl View {
         let mut button = |bounds: Rect, action: Action, label: &str, tint: u32| {
             hits.push(Hit(bounds, action));
             if self.hover == Some(action) {
-                c.fill(bounds, 7., RAISED);
+                c.fill(bounds, 7., t().raised);
             }
             c.symbol(
                 label,
@@ -263,12 +254,12 @@ impl View {
             );
         };
         let h = self.height(panel);
-        c.fill(rect(0., 0., WIDTH, h), 12., BORDER);
-        c.fill(rect(1., 1., WIDTH - 2., h - 2.), 11., BG);
-        c.fill(rect(12., 11., 18., 18.), 5., PRIMARY);
-        c.fill(rect(16., 15., 10., 10.), 3., BG);
-        c.fill(rect(21., 20., 5., 5.), 1.5, 0xd3d1ff);
-        c.text("OneBox", rect(39., 1., 62., HEADER), Brand, Left, TEXT);
+        c.fill(rect(0., 0., WIDTH, h), 12., t().border);
+        c.fill(rect(1., 1., WIDTH - 2., h - 2.), 11., t().bg);
+        c.fill(rect(12., 11., 18., 18.), 5., t().primary);
+        c.fill(rect(16., 15., 10., 10.), 3., t().bg);
+        c.fill(rect(21., 20., 5., 5.), 1.5, t().accent_text);
+        c.text("OneBox", rect(39., 1., 62., HEADER), Brand, Left, t().text);
         let (cpu, gpu) = self.readings();
         let temp = |v: Option<f32>| v.map_or_else(|| "--".into(), |v| format!("{v:.0}°"));
         if !panel.expanded() {
@@ -286,29 +277,39 @@ impl View {
                 rect(91., 0., 151., HEADER),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
-            button(rect(243., 5., 32., 32.), Action::Fold, "ChevronDown", SOFT);
+            button(
+                rect(243., 5., 32., 32.),
+                Action::Fold,
+                "ChevronDown",
+                t().soft,
+            );
             return hits;
         }
         button(
             rect(179., 5., 32., 32.),
             Action::Lock,
             if panel.locked { "Lock" } else { "Unlock" },
-            if panel.locked { PRIMARY } else { SOFT },
+            if panel.locked { t().primary } else { t().soft },
         );
-        button(rect(211., 5., 32., 32.), Action::Fold, "ChevronUp", SOFT);
-        button(rect(243., 5., 32., 32.), Action::Hide, "Close", SOFT);
+        button(
+            rect(211., 5., 32., 32.),
+            Action::Fold,
+            "ChevronUp",
+            t().soft,
+        );
+        button(rect(243., 5., 32., 32.), Action::Hide, "Close", t().soft);
         let mut y = HEADER + 1.;
         let header =
             |y: f32, height: f32, action: Action, icon: &str, label: &str, closed: bool| {
-                c.fill(rect(9., y, 262., height), 10., CARD);
+                c.fill(rect(9., y, 262., height), 10., t().card);
                 let r = rect(12., y + 3., 256., 34.);
                 if self.hover == Some(action) {
-                    c.fill(r, 8., HOVER)
+                    c.fill(r, 8., t().hover)
                 }
-                c.symbol(icon, rect(19., y + 13., 14., 14.), PRIMARY);
-                c.text(label, rect(39., y, 170., 40.), Heading, Left, TEXT);
+                c.symbol(icon, rect(19., y + 13., 14., 14.), t().primary);
+                c.text(label, rect(39., y, 170., 40.), Heading, Left, t().text);
                 c.symbol(
                     if closed {
                         "ChevronRight"
@@ -316,7 +317,7 @@ impl View {
                         "ChevronDown"
                     },
                     rect(247., y + 13., 14., 14.),
-                    0x6f6b8c,
+                    t().disabled,
                 );
                 Hit(r, action)
             };
@@ -351,10 +352,10 @@ impl View {
                         rect(19., y + 36., 242., 20.),
                         Small,
                         Left,
-                        SOFT,
+                        t().soft,
                     );
                 } else {
-                    c.fill(rect(19., y + 38., 242., h - 48.), 8., BG);
+                    c.fill(rect(19., y + 38., 242., h - 48.), 8., t().bg);
                     let stride = 240. / self.plans.len().min(3) as f32;
                     for (i, p) in self.plans.iter().enumerate() {
                         let r = rect(
@@ -365,7 +366,7 @@ impl View {
                         );
                         let action = Action::Plan(i);
                         if p.active || self.hover == Some(action) {
-                            c.fill(r, 6., if p.active { 0x3a3650 } else { HOVER });
+                            c.fill(r, 6., if p.active { t().selected } else { t().hover });
                         }
                         let text = Rect {
                             left: r.left + 4.,
@@ -377,7 +378,7 @@ impl View {
                             text,
                             if p.active { Heading } else { Label },
                             Center,
-                            if p.active { TEXT } else { SOFT },
+                            if p.active { t().text } else { t().soft },
                         );
                         hits.push(Hit(r, action));
                     }
@@ -402,7 +403,7 @@ impl View {
                         rect(19., y + 36., 242., 32.),
                         Small,
                         Left,
-                        SOFT,
+                        t().soft,
                     );
                 }
                 for (i, device) in self.devices.iter().enumerate() {
@@ -410,19 +411,23 @@ impl View {
                     let row = rect(19., top, 242., 32.);
                     let action = Action::Device(i);
                     if self.hover == Some(action) {
-                        c.fill(row, 6., HOVER);
+                        c.fill(row, 6., t().hover);
                     } else if device.active {
-                        c.fill(row, 6., RAISED);
+                        c.fill(row, 6., t().raised);
                     }
                     c.fill(
                         rect(27., top + 13., 6., 6.),
                         3.,
-                        if device.active { PRIMARY } else { 0x4a4660 },
+                        if device.active {
+                            t().primary
+                        } else {
+                            t().switch_off
+                        },
                     );
                     let mut end = 253.;
                     if device.active {
-                        c.line((240., top + 16.), (244., top + 20.), 2., PRIMARY);
-                        c.line((244., top + 20.), (252., top + 12.), 2., PRIMARY);
+                        c.line((240., top + 16.), (244., top + 20.), 2., t().primary);
+                        c.line((244., top + 20.), (252., top + 12.), 2., t().primary);
                         end -= 22.;
                     }
                     if let Some(key) = device.hotkey.filter(|n| *n != 0) {
@@ -433,7 +438,7 @@ impl View {
                             rect(end - width, top, width, 32.),
                             Small,
                             Right,
-                            0x8e8bae,
+                            t().faint,
                         );
                         end -= width + 8.;
                     }
@@ -442,7 +447,7 @@ impl View {
                         rect(41., top, end - 41., 32.),
                         Label,
                         Left,
-                        if device.active { TEXT } else { SOFT },
+                        if device.active { t().text } else { t().soft },
                     );
                     hits.push(Hit(row, action));
                 }
@@ -450,28 +455,28 @@ impl View {
                 let top = y + h - 42.;
                 let mute = rect(19., top, 32., 32.);
                 if self.hover == Some(Action::Mute) {
-                    c.fill(mute, 6., HOVER)
+                    c.fill(mute, 6., t().hover)
                 }
                 c.symbol(
                     if muted { "Mute" } else { "Audio" },
                     rect(27., top + 8., 16., 16.),
-                    SOFT,
+                    t().soft,
                 );
                 let bar = rect(TRACK, top + 2., LENGTH, 28.);
-                c.fill(bar, 8., BG);
+                c.fill(bar, 8., t().bg);
                 let w = (level.min(100) as f32 / 100.) * (LENGTH - 4.);
                 if w > 0. {
                     let r = (w * 0.5).min(7.);
-                    c.fill(rect(TRACK + 1., top + 3., w, 26.), r, 0x36325a);
-                    c.fill(rect(TRACK + 1. + w - r, top + 3., r, 26.), 0., 0x36325a);
+                    c.fill(rect(TRACK + 1., top + 3., w, 26.), r, t().active);
+                    c.fill(rect(TRACK + 1. + w - r, top + 3., r, 26.), 0., t().active);
                 }
                 c.fill(
                     rect(TRACK + 1. + w, top + 3., 2., 26.),
                     0.,
                     if self.hover == Some(Action::Volume) {
-                        0xc9c7f7
+                        t().accent_text
                     } else {
-                        PRIMARY
+                        t().primary
                     },
                 );
                 c.text(
@@ -479,7 +484,7 @@ impl View {
                     rect(229., top, 32., 32.),
                     Brand,
                     Right,
-                    TEXT,
+                    t().text,
                 );
                 if self.volume.is_some() {
                     hits.push(Hit(mute, Action::Mute));
@@ -518,7 +523,7 @@ impl View {
                 rect(92., y, 148., 40.),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
             if !self.studio_closed {
                 for (i, button) in BUTTONS.into_iter().enumerate() {
@@ -531,25 +536,25 @@ impl View {
                         r,
                         7.,
                         if active {
-                            PRIMARY
+                            t().primary
                         } else if self.hover == Some(action) {
-                            HOVER
+                            t().hover
                         } else {
-                            RAISED
+                            t().raised
                         },
                     );
                     if active {
-                        c.fill(rect(x + 1., top + 1., 54., 42.), 6., 0x3a3650);
+                        c.fill(rect(x + 1., top + 1., 54., 42.), 6., t().selected);
                     }
                     c.symbol(
                         symbol,
                         rect(x + 19., top + 13., 18., 18.),
                         if button == Button::Explode {
-                            0xff828c
+                            t().danger
                         } else if active {
-                            TEXT
+                            t().text
                         } else {
-                            SOFT
+                            t().soft
                         },
                     );
                     hits.push(Hit(r, action));
@@ -558,9 +563,9 @@ impl View {
             y += h + 8.;
         }
         if self.mem {
-            c.fill(rect(9., y, 262., 90.), 10., CARD);
-            c.symbol("MemoryClean", rect(19., y + 12., 14., 14.), PRIMARY);
-            c.text("内存", rect(39., y + 9., 85., 20.), Heading, Left, TEXT);
+            c.fill(rect(9., y, 262., 90.), 10., t().card);
+            c.symbol("MemoryClean", rect(19., y + 12., 14., 14.), t().primary);
+            c.text("内存", rect(39., y + 9., 85., 20.), Heading, Left, t().text);
             if let Some(m) = self.memory {
                 let gib = 1073741824.;
                 let used = m.total.saturating_sub(m.available);
@@ -572,34 +577,40 @@ impl View {
                     rect(194., y + 9., 67., 20.),
                     Label,
                     Right,
-                    TEXT,
+                    t().text,
                 );
-                c.fill(rect(19., y + 36., 242., 6.), 3., 0x3a3650);
-                c.fill(rect(19., y + 36., used_w, 6.), 3., PRIMARY);
+                c.fill(rect(19., y + 36., 242., 6.), 3., t().selected);
+                c.fill(rect(19., y + 36., used_w, 6.), 3., t().primary);
                 c.fill(
                     rect(19. + (used_w - 3.).max(0.), y + 36., used_w.min(3.), 6.),
                     0.,
-                    PRIMARY,
+                    t().primary,
                 );
-                c.fill(rect(19. + used_w, y + 36., cache_w, 6.), 0., 0x5a5680);
+                c.fill(rect(19. + used_w, y + 36., cache_w, 6.), 0., t().cache);
                 let mut detail =
                     format!("{:.1} / {:.0} GB", used as f64 / gib, m.total as f64 / gib);
                 if let Some(bytes) = self.cache {
                     detail.push_str(&format!(" · 缓存 {:.1} GB", bytes as f64 / gib));
                 }
-                c.text(&detail, rect(19., y + 50., 164., 30.), Small, Left, SOFT);
+                c.text(
+                    &detail,
+                    rect(19., y + 50., 164., 30.),
+                    Small,
+                    Left,
+                    t().soft,
+                );
             }
             let clean = rect(187., y + 50., 74., 30.);
             c.fill(
                 clean,
                 6.,
                 if self.hover == Some(Action::Clean) {
-                    0xb0adf0
+                    t().button_hover
                 } else {
-                    PRIMARY
+                    t().primary
                 },
             );
-            c.text("立即清理", clean, Heading, Center, BG);
+            c.text("立即清理", clean, Heading, Center, t().bg);
             hits.push(Hit(clean, Action::Clean));
             y += 98.;
         }
@@ -612,19 +623,25 @@ impl View {
                     tile,
                     6.,
                     if self.hover == Some(action) {
-                        HOVER
+                        t().hover
                     } else {
-                        CARD
+                        t().card
                     },
                 );
-                c.symbol(glyph, rect(x + step / 2. - 12., 9. + y, 18., 18.), SOFT);
-                c.text(label, rect(x, y + 30., step - 6., 18.), Small, Center, SOFT);
+                c.symbol(glyph, rect(x + step / 2. - 12., 9. + y, 18., 18.), t().soft);
+                c.text(
+                    label,
+                    rect(x, y + 30., step - 6., 18.),
+                    Small,
+                    Center,
+                    t().soft,
+                );
                 hits.push(Hit(tile, action));
             }
             y += 64.;
         }
         if let Some(launcher) = &self.launcher {
-            c.fill(rect(9., y, 262., 44.), 10., CARD);
+            c.fill(rect(9., y, 262., 44.), 10., t().card);
             for i in 0..crate::launcher::SLOTS {
                 let x = 17. + i as f32 * 31.25;
                 let slot = rect(x, y + 8., 27.25, 28.);
@@ -634,9 +651,9 @@ impl View {
                         slot,
                         6.,
                         if self.hover == Some(action) {
-                            HOVER
+                            t().hover
                         } else {
-                            RAISED
+                            t().raised
                         },
                     );
                     let image = rect(x + 4.625, y + 13., 18., 18.);
@@ -648,25 +665,25 @@ impl View {
                                 "Launcher"
                             },
                             image,
-                            PRIMARY,
+                            t().primary,
                         );
                     }
                     hits.push(Hit(slot, action));
                 } else {
                     let add = i == launcher.paths.len();
-                    c.fill(slot, 6., if add { 0x4a4660 } else { BORDER });
+                    c.fill(slot, 6., if add { t().switch_off } else { t().border });
                     c.fill(
                         rect(x + 1., y + 9., 25.25, 26.),
                         5.,
                         if self.hover == Some(action) {
-                            HOVER
+                            t().hover
                         } else {
-                            CARD
+                            t().card
                         },
                     );
                     if add {
-                        c.line((x + 8., y + 22.), (x + 19., y + 22.), 1.6, SOFT);
-                        c.line((x + 13.5, y + 16.5), (x + 13.5, y + 27.5), 1.6, SOFT);
+                        c.line((x + 8., y + 22.), (x + 19., y + 22.), 1.6, t().soft);
+                        c.line((x + 13.5, y + 16.5), (x + 13.5, y + 27.5), 1.6, t().soft);
                         hits.push(Hit(slot, action));
                     }
                 }
@@ -674,7 +691,7 @@ impl View {
             y += 52.;
         }
         if let Some((_, msg)) = &self.status {
-            c.text(msg, rect(12., y, 256., 22.), Small, Center, SOFT);
+            c.text(msg, rect(12., y, 256., 22.), Small, Center, t().soft);
         }
         // Draw within the existing surface, outside the hovered control.
         // This keeps hit testing, auto-collapse and activation unchanged.
@@ -697,9 +714,15 @@ impl View {
                 r.bottom + 4.
             };
             if y + 30. <= h {
-                c.fill(rect(x, y, w, 29.), 7., 0x575171);
-                c.fill(rect(x + 1., y + 1., w - 2., 27.), 6., 0x252234);
-                c.text(label, rect(x + 8., y, w - 16., 29.), Small, Center, TEXT);
+                c.fill(rect(x, y, w, 29.), 7., t().outline);
+                c.fill(rect(x + 1., y + 1., w - 2., 27.), 6., t().tooltip);
+                c.text(
+                    label,
+                    rect(x + 8., y, w - 16., 29.),
+                    Small,
+                    Center,
+                    t().text,
+                );
             }
         }
         hits

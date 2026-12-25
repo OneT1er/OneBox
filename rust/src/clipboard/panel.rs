@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{self, t};
 use crate::{
     desktop,
     drawing::{Align::*, Canvas, Font::*, rect},
@@ -20,7 +21,6 @@ use windows::{
 const SIZE_DIP: (f32, f32) = (360., 560.);
 const SHOWN: usize = 7;
 const STEP: f32 = 61.;
-const SOFT: u32 = 0xa9a6c4;
 thread_local! {static WINDOW:Cell<HWND>=Cell::new(HWND::default());}
 
 unsafe extern "system" fn keys(
@@ -174,20 +174,20 @@ impl Panel {
         self.canvas.begin(self.size, self.scale)?;
         let c = &self.canvas;
         f.header(c, "Clipboard", "剪贴板历史");
-        c.fill(rect(10., 40., 178., 32.), 7., 0x211e2c);
-        c.text("\u{e721}", rect(14., 40., 22., 32.), Icon, Center, SOFT);
-        c.fill(rect(194., 40., 156., 32.), 7., 0x211e2c);
+        c.fill(rect(10., 40., 178., 32.), 7., t().card);
+        c.text("\u{e721}", rect(14., 40., 22., 32.), Icon, Center, t().soft);
+        c.fill(rect(194., 40., 156., 32.), 7., t().card);
         for (i, name) in ["全部", "文本", "图片"].iter().enumerate() {
             let x = 194. + 52. * i as f32;
             if i == list.filter {
-                c.fill(rect(x + 1., 41., 50., 30.), 6., 0x3a3650);
+                c.fill(rect(x + 1., 41., 50., 30.), 6., t().selected);
             }
             c.text(
                 name,
                 rect(x, 40., 52., 32.),
                 Label,
                 Center,
-                if i == list.filter { 0xf2f1fa } else { SOFT },
+                if i == list.filter { t().text } else { t().soft },
             );
         }
         if list.rows.is_empty() {
@@ -200,7 +200,7 @@ impl Panel {
                 rect(10., 100., 340., 32.),
                 Label,
                 Center,
-                SOFT,
+                t().soft,
             );
         }
         for (i, row) in list.rows.iter().enumerate().skip(list.first).take(SHOWN) {
@@ -210,20 +210,20 @@ impl Panel {
             c.fill(
                 rect(10., y, 337., 57.),
                 6.,
-                if selected { 0x8e8cd8 } else { 0x211e2c },
+                if selected { t().primary } else { t().card },
             );
             c.fill(
                 rect(11., y + 1., 335., 55.),
                 5.,
-                if hovered { 0x322e44 } else { 0x211e2c },
+                if hovered { t().hover } else { t().card },
             );
             c.symbol(
                 "Delete",
                 rect(322., y + 11., 13., 13.),
                 if hovered && f.x > 315. {
-                    0xe59aa6
+                    t().danger
                 } else {
-                    0x8e8bae
+                    t().faint
                 },
             );
             match row {
@@ -238,14 +238,14 @@ impl Panel {
                         rect(20., y + 5., 288., 31.),
                         Paragraph,
                         Left,
-                        0xf2f1fa,
+                        t().text,
                     );
                     c.text(
                         &format!("{} 字", s.chars().count()),
                         rect(20., y + 35., 286., 17.),
                         Small,
                         Left,
-                        SOFT,
+                        t().soft,
                     );
                 }
                 Entry::Image(path) => {
@@ -254,7 +254,7 @@ impl Panel {
                         .entry(path.clone())
                         .or_insert_with(|| c.bitmap(&History::image(path).ok()?, 144).ok());
                     let r = rect(20., y + 6., 72., 44.);
-                    c.fill(r, 6., 0x17151f);
+                    c.fill(r, 6., t().bg);
                     if let Some(bitmap) = image {
                         c.picture(bitmap, r, 1., (0., 0.));
                     }
@@ -263,14 +263,14 @@ impl Panel {
                         rect(104., y + 7., 200., 22.),
                         Heading,
                         Left,
-                        0xf2f1fa,
+                        t().text,
                     );
                     c.text(
                         "单击复制图片",
                         rect(104., y + 28., 200., 20.),
                         Small,
                         Left,
-                        SOFT,
+                        t().soft,
                     );
                 }
             }
@@ -285,18 +285,24 @@ impl Panel {
                     step * SHOWN as f32,
                 ),
                 1.5,
-                0x6f6b8c,
+                t().disabled,
             );
         }
-        c.line((0., 514.), (360., 514.), 1., 0x2b2839);
+        c.line((0., 514.), (360., 514.), 1., t().raised);
         c.text(
             "单击复制 · 右键删除 · ↑↓ Enter 键盘选取",
             rect(10., 514., 285., 44.),
             Small,
             Left,
-            SOFT,
+            t().soft,
         );
-        c.text("清空", rect(297., 520., 53., 32.), Label, Center, 0xe59aa6);
+        c.text(
+            "清空",
+            rect(297., 520., 53., 32.),
+            Label,
+            Center,
+            t().danger,
+        );
         c.blit(dc)
     }
 
@@ -353,9 +359,9 @@ impl Panel {
                 }
                 WM_CTLCOLOREDIT => {
                     let dc = HDC(wp.0 as *mut _);
-                    SetTextColor(dc, COLORREF(0xfaf1f2));
-                    SetBkColor(dc, COLORREF(0x2c1e21));
-                    SetDCBrushColor(dc, COLORREF(0x2c1e21));
+                    SetTextColor(dc, COLORREF(theme::bgr(t().text)));
+                    SetBkColor(dc, COLORREF(theme::bgr(t().card)));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().card)));
                     return Ok(Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize)));
                 }
                 WM_COMMAND if (wp.0 >> 16) as u32 == EN_CHANGE => {

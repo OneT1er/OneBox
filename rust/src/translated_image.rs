@@ -1,3 +1,4 @@
+use crate::theme::t;
 use crate::{
     clipboard,
     drawing::{Align::*, Canvas, Font::*, rect},
@@ -8,8 +9,6 @@ use windows::{
     core::Result,
 };
 
-const TEXT: u32 = 0xf2f1fa;
-const SOFT: u32 = 0xa9a6c4;
 const LEFT: f32 = 526.;
 const ROW: f32 = 82.;
 struct Translation {
@@ -127,7 +126,7 @@ impl Content for Translation {
     }
     fn draw(&mut self, c: &Canvas, f: Frame) {
         f.header(c, "Translate", "图片翻译");
-        c.fill(rect(12., 40., 502., 450.), 10., 0x1c1a26);
+        c.fill(rect(12., 40., 502., 450.), 10., t().well);
         if !self.tried {
             self.tried = true;
             self.bitmap = self
@@ -144,7 +143,7 @@ impl Content for Translation {
                 rect(20., 48., 486., 434.),
                 Label,
                 Center,
-                SOFT,
+                t().soft,
             );
         }
         let top_label = if self.select {
@@ -152,7 +151,13 @@ impl Content for Translation {
         } else {
             format!("译文 · {} 段", self.lines.len())
         };
-        c.text(&top_label, rect(LEFT, 40., 170., 32.), Heading, Left, TEXT);
+        c.text(
+            &top_label,
+            rect(LEFT, 40., 170., 32.),
+            Heading,
+            Left,
+            t().text,
+        );
         let copy = if self.select {
             format!("复制 {} 段", self.checked.iter().filter(|v| **v).count())
         } else {
@@ -166,27 +171,27 @@ impl Content for Translation {
                 rect(LEFT, y, 300., ROW - 6.),
                 8.,
                 if active {
-                    0x36325a
+                    t().active
                 } else if f.over(LEFT, y, 300., ROW - 6.) {
-                    0x322e44
+                    t().hover
                 } else {
-                    0x211e2c
+                    t().card
                 },
             );
-            c.fill(rect(LEFT + 9., y + 9., 19., 19.), 9.5, 0x3a3650);
+            c.fill(rect(LEFT + 9., y + 9., 19., 19.), 9.5, t().selected);
             c.text(
                 &(index + 1).to_string(),
                 rect(LEFT + 9., y + 9., 19., 19.),
                 Small,
                 Center,
-                TEXT,
+                t().text,
             );
             c.text(
                 line,
                 rect(LEFT + 36., y + 8., 231., 60.),
                 Paragraph,
                 Left,
-                TEXT,
+                t().text,
             );
             c.symbol(
                 if active {
@@ -197,7 +202,7 @@ impl Content for Translation {
                     "Clipboard"
                 },
                 rect(LEFT + 276., y + 12., 13., 13.),
-                SOFT,
+                t().soft,
             );
         }
         if self.lines.len() > 5 {
@@ -205,10 +210,16 @@ impl Content for Translation {
             c.fill(
                 rect(828., 80. + step * self.top as f32, 3., 5. * step),
                 1.5,
-                0x6f6b8c,
+                t().disabled,
             );
         }
-        c.text(&self.status, rect(12., 508., 510., 32.), Small, Left, SOFT);
+        c.text(
+            &self.status,
+            rect(12., 508., 510., 32.),
+            Small,
+            Left,
+            t().soft,
+        );
         f.button(
             c,
             rect(647., 508., 99., 32.),

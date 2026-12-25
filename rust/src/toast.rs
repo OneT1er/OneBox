@@ -1,3 +1,4 @@
+use crate::theme::t;
 use crate::{
     desktop,
     drawing::{Align::*, Canvas, Font::*, rect},
@@ -45,23 +46,23 @@ struct Card {
 impl Card {
     fn draw(&self, c: &Canvas, remaining: f32) {
         let (w, h) = (self.w, self.h);
-        c.fill(rect(0., 0., w, h), 11., 0x3a3650);
-        c.fill(rect(1., 1., w - 2., h - 2.), 10., 0x211e2c);
+        c.fill(rect(0., 0., w, h), 11., t().selected);
+        c.fill(rect(1., 1., w - 2., h - 2.), 10., t().card);
         let top = if self.compact || self.report.is_err() {
             8.
         } else {
             185.
         };
-        c.symbol("Close", rect(w - 28., top + 12., 12., 12.), 0xa9a6c4);
+        c.symbol("Close", rect(w - 28., top + 12., 12., 12.), t().soft);
         match &self.report {
             Err(e) => {
-                c.symbol("Error", rect(13., 18., 18., 18.), 0xe59aa6);
+                c.symbol("Error", rect(13., 18., 18., 18.), t().danger);
                 c.text(
                     "截图失败",
                     rect(42., 9., w - 82., 20.),
                     Heading,
                     Left,
-                    0xf2f1fa,
+                    t().text,
                 );
                 let chars: Vec<_> = e.chars().take(60).collect();
                 for (i, row) in chars.chunks(20).enumerate() {
@@ -70,7 +71,7 @@ impl Card {
                         rect(42., 31. + i as f32 * 16., w - 65., 16.),
                         Small,
                         Left,
-                        0xa9a6c4,
+                        t().soft,
                     );
                 }
             }
@@ -80,7 +81,7 @@ impl Card {
                 } else {
                     rect(8., 8., w - 16., 168.)
                 };
-                c.fill(r, 7., 0x17151f);
+                c.fill(r, 7., t().bg);
                 if let Some(img) = &self.image {
                     c.picture(img, r, 1., (0., 0.));
                 }
@@ -90,7 +91,7 @@ impl Card {
                     rect(x, top, w - x - 40., 19.),
                     Heading,
                     Left,
-                    0xf2f1fa,
+                    t().text,
                 );
                 if self.compact {
                     c.text(
@@ -98,30 +99,34 @@ impl Card {
                         rect(x, top + 19., w - x - 40., 17.),
                         Small,
                         Left,
-                        0xa9a6c4,
+                        t().soft,
                     );
                 } else {
-                    c.symbol("Success", rect(14., top + 8., 18., 18.), 0x6fcf97);
+                    c.symbol("Success", rect(14., top + 8., 18., 18.), t().success);
                     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
                     c.text(
                         &format!("{} · {} · {name}", file.app, file.source),
                         rect(x, top + 19., w - x - 134., 17.),
                         Small,
                         Left,
-                        0xa9a6c4,
+                        t().soft,
                     );
-                    c.fill(rect(w - 122., top + 3., 84., 30.), 6., 0x3a3650);
+                    c.fill(rect(w - 122., top + 3., 84., 30.), 6., t().selected);
                     c.text(
                         "打开文件夹",
                         rect(w - 122., top + 3., 84., 30.),
                         Label,
                         Center,
-                        0xf2f1fa,
+                        t().text,
                     );
                 }
             }
         }
-        c.fill(rect(14., h - 7., (w - 28.) * remaining, 2.), 1., 0x8e8cd8);
+        c.fill(
+            rect(14., h - 7., (w - 28.) * remaining, 2.),
+            1.,
+            t().primary,
+        );
     }
 }
 pub fn preview(dir: &std::path::Path) -> Result<()> {

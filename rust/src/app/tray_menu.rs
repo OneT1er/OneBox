@@ -1,6 +1,7 @@
 //! The tray uses a single transparent window for the menu and its flyout.
 //! Keep the panel's native popup menus and their commands independent.
 use super::{App, Command, Event};
+use crate::theme::t;
 use crate::{
     drawing::{Align::*, Canvas, Font::*, rect},
     machine, prefs, windows_ui,
@@ -20,12 +21,6 @@ use windows::{
 
 const WIDTH: f32 = 240.;
 const ROW: f32 = 32.;
-const BG: u32 = 0x17151f;
-const RAISED: u32 = 0x2b2839;
-const TEXT: u32 = 0xf2f1fa;
-const SOFT: u32 = 0xa9a6c4;
-const ACCENT: u32 = 0x8e8cd8;
-const DANGER: u32 = 0xe59aa6;
 
 struct Item {
     top: f32,
@@ -260,57 +255,69 @@ impl Layout {
 }
 
 fn surface(c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    c.fill(rect(x, y, w, h), r, 0x2e2a3e);
-    c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., BG);
+    c.fill(rect(x, y, w, h), r, t().border);
+    c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., t().bg);
 }
 fn switch(c: &Canvas, x: f32, y: f32, on: bool, hover: bool) {
     c.fill(
         rect(x, y - 8., 30., 16.),
         8.,
-        if on { ACCENT } else { 0x5a5680 },
+        if on { t().primary } else { t().cache },
     );
     if on {
-        c.fill(rect(x + 17., y - 5., 10., 10.), 5., BG);
-        c.line((x + 19.5, y), (x + 21.5, y + 2.), 1.3, ACCENT);
-        c.line((x + 21.5, y + 2.), (x + 24.5, y - 2.), 1.3, ACCENT);
+        c.fill(rect(x + 17., y - 5., 10., 10.), 5., t().bg);
+        c.line((x + 19.5, y), (x + 21.5, y + 2.), 1.3, t().primary);
+        c.line((x + 21.5, y + 2.), (x + 24.5, y - 2.), 1.3, t().primary);
     } else {
         c.fill(
             rect(x + 1., y - 7., 28., 14.),
             7.,
-            if hover { RAISED } else { BG },
+            if hover { t().raised } else { t().bg },
         );
-        c.fill(rect(x + 3., y - 5., 10., 10.), 5., SOFT);
+        c.fill(rect(x + 3., y - 5., 10., 10.), 5., t().soft);
     }
 }
 fn paint(c: &Canvas, m: &Menu, l: &Layout) {
     let x = l.main;
     surface(c, x, 0., WIDTH, m.height, 12.);
-    c.symbol("Brand", rect(x + 15., 14., 16., 16.), ACCENT);
-    c.text("OneBox", rect(x + 39., 10., 102., 24.), Brand, Left, TEXT);
+    c.symbol("Brand", rect(x + 15., 14., 16., 16.), t().primary);
+    c.text(
+        "OneBox",
+        rect(x + 39., 10., 102., 24.),
+        Brand,
+        Left,
+        t().text,
+    );
     c.text(
         concat!("v", env!("CARGO_PKG_VERSION")),
         rect(x + 141., 10., 84., 24.),
         Small,
         Right,
-        SOFT,
+        t().soft,
     );
     if !m.status.is_empty() {
-        c.text(&m.status, rect(x + 39., 33., 186., 18.), Small, Left, SOFT);
+        c.text(
+            &m.status,
+            rect(x + 39., 33., 186., 18.),
+            Small,
+            Left,
+            t().soft,
+        );
     }
     for top in &m.rules {
-        c.fill(rect(x + 11., *top, WIDTH - 22., 1.), 0., RAISED);
+        c.fill(rect(x + 11., *top, WIDTH - 22., 1.), 0., t().raised);
     }
     for (i, item) in m.rows.iter().enumerate() {
         let y = item.top;
         let hover = Some(i) == m.current;
         if hover {
-            c.fill(rect(x + 5., y, WIDTH - 10., ROW), 6., RAISED);
+            c.fill(rect(x + 5., y, WIDTH - 10., ROW), 6., t().raised);
         }
         let (tint, hint) = match item.command {
-            Command::Show => (SOFT, "左键"),
-            Command::Clean => (ACCENT, m.memory_hint.as_str()),
-            Command::Exit => (DANGER, ""),
-            _ => (SOFT, ""),
+            Command::Show => (t().soft, "左键"),
+            Command::Clean => (t().primary, m.memory_hint.as_str()),
+            Command::Exit => (t().danger, ""),
+            _ => (t().soft, ""),
         };
         if let Some(on) = item.checked {
             switch(c, x + WIDTH - 45., y + 16., on, hover);
@@ -322,15 +329,19 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
             rect(x + 39., y, 155., ROW),
             Label,
             Left,
-            if tint == DANGER { DANGER } else { TEXT },
+            if tint == t().danger {
+                t().danger
+            } else {
+                t().text
+            },
         );
         if !hint.is_empty() {
-            c.text(hint, rect(x + 125., y, 100., ROW), Small, Right, 0x8e8bae);
+            c.text(hint, rect(x + 125., y, 100., ROW), Small, Right, t().faint);
         }
         if matches!(item.command, Command::Hidden) {
             let a = x + WIDTH - 24.;
-            c.line((a, y + 11.), (a + 5., y + 16.), 1.7, SOFT);
-            c.line((a + 5., y + 16.), (a, y + 21.), 1.7, SOFT);
+            c.line((a, y + 11.), (a + 5., y + 16.), 1.7, t().soft);
+            c.line((a + 5., y + 16.), (a, y + 21.), 1.7, t().soft);
         }
     }
     if let Some((y, h)) = m.flyout() {
@@ -342,20 +353,20 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
                 rect(x + 39., y + 5., l.width - 54., ROW),
                 Label,
                 Left,
-                0x736f83,
+                t().switch_off,
             );
         }
         for (idx, name) in m.hidden.iter().enumerate().skip(m.first).take(m.capacity()) {
             let top = y + 5. + (idx - m.first) as f32 * ROW;
             if Some(idx) == m.device {
-                c.fill(rect(x + 5., top, l.width - 10., ROW), 6., RAISED);
+                c.fill(rect(x + 5., top, l.width - 10., ROW), 6., t().raised);
             }
             c.text(
                 name,
                 rect(x + 39., top, l.width - 54., ROW),
                 Label,
                 Left,
-                TEXT,
+                t().text,
             );
         }
         if m.hidden.len() > m.capacity() {
@@ -368,7 +379,7 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
                     m.capacity() as f32 * ratio,
                 ),
                 1.,
-                SOFT,
+                t().soft,
             );
         }
     }

@@ -1,5 +1,6 @@
 //! Additional windows share the main STA pump. A callback may open a dialog,
 //! create another window or destroy itself while Win32 is still dispatching.
+use crate::theme::t;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use windows::{
     Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*},
@@ -90,6 +91,15 @@ pub fn close_all() {
         close(HWND(hwnd))
     }
 }
+/// Repaint every open window, for example after a theme change.
+pub fn redraw_all() {
+    let handles = WINDOWS.with(|map| map.borrow().keys().copied().collect::<Vec<_>>());
+    for hwnd in handles {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd)), WM_TIMER, WPARAM(1), LPARAM(0));
+        }
+    }
+}
 pub fn coordinates(lp: LPARAM) -> POINT {
     POINT {
         x: lp.0 as i16 as i32,
@@ -99,7 +109,8 @@ pub fn coordinates(lp: LPARAM) -> POINT {
 
 use crate::{
     desktop,
-    drawing::{Align, Canvas, Font, rect},
+    drawing::{Align, Canvas, Font, Rect, rect},
+    ui,
 };
 use windows::Win32::UI::{
     Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*,
@@ -114,60 +125,36 @@ pub struct Frame {
     pub y: f32,
 }
 impl Frame {
-    pub fn button(&self, c: &Canvas, r: crate::drawing::Rect, label: &str, primary: bool) {
-        let hover = self.over(r.left, r.top, r.right - r.left, r.bottom - r.top);
-        c.fill(
-            r,
-            6.,
-            match (primary, hover) {
-                (true, true) => 0xb0adf0,
-                (true, false) => 0x8e8cd8,
-                (false, true) => 0x322e44,
-                _ => 0x3a3650,
-            },
-        );
-        if !primary && !hover {
-            c.fill(
-                rect(
-                    r.left + 1.,
-                    r.top + 1.,
-                    r.right - r.left - 2.,
-                    r.bottom - r.top - 2.,
-                ),
-                5.,
-                0x211e2c,
-            );
-        }
-        c.text(
-            label,
-            r,
-            if primary { Font::Heading } else { Font::Label },
-            Align::Center,
-            if primary { 0x17151f } else { 0xf2f1fa },
-        );
+    pub fn button(&self, c: &Canvas, r: Rect, label: &str, primary: bool) {
+        let kind = if primary {
+            ui::Kind::Primary
+        } else {
+            ui::Kind::Secondary
+        };
+        ui::button(c, r, label, kind, self.on(r));
+    }
+    /// Whether the pointer is inside `r`.
+    pub fn on(&self, r: Rect) -> bool {
+        ui::contains(r, self.x, self.y)
     }
     pub fn over(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
         self.x >= x && self.x < x + w && self.y >= y && self.y < y + h
     }
     pub fn header(&self, c: &Canvas, symbol: &str, title: &str) {
-        c.fill(rect(0., 0., self.width, self.height), 12., 0x2e2a3e);
-        c.fill(
-            rect(1., 1., self.width - 2., self.height - 2.),
-            11.,
-            0x17151f,
-        );
-        c.symbol(symbol, rect(14., 12., 16., 16.), 0x8e8cd8);
+        ui::window(c, self.width, self.height);
+        c.symbol(symbol, rect(14., 12., 16., 16.), t().primary);
         c.text(
             title,
             rect(38., 0., self.width - 95., 40.),
             Font::Brand,
             Align::Left,
-            0xf2f1fa,
+            t().text,
         );
-        if self.over(self.width - 36., 4., 32., 32.) {
-            c.fill(rect(self.width - 36., 4., 32., 32.), 6., 0x322e44);
-        }
-        c.symbol("Close", rect(self.width - 28., 12., 16., 16.), 0xa9a6c4);
+        self.close_button(c);
+    }
+    pub fn close_button(&self, c: &Canvas) {
+        let r = rect(self.width - 36., 4., 32., 32.);
+        ui::icon_button(c, r, "Close", t().soft, self.on(r));
     }
 }
 pub trait Content {

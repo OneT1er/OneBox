@@ -1,5 +1,6 @@
 //! Each page saves its own fields on OK. Metric list and pin commands take
 //! effect immediately, just like the original SettingsDialog.
+use crate::theme::t;
 mod pages;
 mod performance;
 mod picker;
@@ -33,10 +34,6 @@ const TABS: [&str; 9] = [
     "关于",
 ];
 const CORNERS: [&str; 4] = ["右下角", "左下角", "右上角", "左上角"];
-const TEXT: u32 = 0xf2f1fa;
-const SOFT: u32 = 0xa9a6c4;
-const CARD: u32 = 0x211e2c;
-const PRIMARY: u32 = 0x8e8cd8;
 const STUDIO: &str = "AudioStudio.Settings";
 pub enum Notification {
     Apply(Vec<String>),
@@ -225,12 +222,6 @@ const TOP: f32 = 44.;
 const BOTTOM: f32 = 640.;
 const WIDTH: f32 = 386.;
 const LEFT: f32 = 156.;
-const RAISED: u32 = 0x2b2839;
-const BG: u32 = 0x17151f;
-const BORDER: u32 = 0x39354b;
-const DISABLED: u32 = 0x827e9b;
-const WARN: u32 = 0xffb875;
-const DANGER: u32 = 0xff818c;
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Op {
     Field(usize),
@@ -648,7 +639,7 @@ fn over(f: Frame, r: Rect) -> bool {
     f.over(r.left, r.top, r.right - r.left, r.bottom - r.top)
 }
 fn field(c: &Canvas, f: Frame, r: Rect, s: &str) {
-    c.fill(r, 6., if over(f, r) { PRIMARY } else { BORDER });
+    c.fill(r, 6., if over(f, r) { t().primary } else { t().outline });
     c.fill(
         rect(
             r.left + 1.,
@@ -657,7 +648,7 @@ fn field(c: &Canvas, f: Frame, r: Rect, s: &str) {
             r.bottom - r.top - 2.,
         ),
         5.,
-        BG,
+        t().bg,
     );
     let multi = r.bottom - r.top > 40.;
     c.text(
@@ -670,7 +661,7 @@ fn field(c: &Canvas, f: Frame, r: Rect, s: &str) {
         ),
         if multi { Paragraph } else { Label },
         Left,
-        TEXT,
+        t().text,
     );
 }
 impl Content for Settings {
@@ -799,17 +790,17 @@ impl Content for Settings {
             let y = nav_y(i);
             let r = rect(8., y, 140., 36.);
             if i == self.tab {
-                c.fill(r, 8., RAISED);
-                c.fill(rect(18., y + 15., 6., 6.), 3., PRIMARY);
+                c.fill(r, 8., t().raised);
+                c.fill(rect(18., y + 15., 6., 6.), 3., t().primary);
             } else if over(f, r) {
-                c.fill(r, 8., CARD);
+                c.fill(r, 8., t().card);
             }
             c.text(
                 label,
                 rect(32., y, 110., 36.),
                 if i == self.tab { Heading } else { Label },
                 Left,
-                if i == self.tab { TEXT } else { SOFT },
+                if i == self.tab { t().text } else { t().soft },
             );
         }
         let mut hits = Vec::new();
@@ -829,10 +820,10 @@ impl Content for Settings {
             c.fill(
                 rect(548., TOP + self.scroll * ratio, 4., (BOTTOM - TOP) * ratio),
                 2.,
-                0x6f6b8c,
+                t().disabled,
             );
         }
-        c.line((LEFT, BOTTOM), (542., BOTTOM), 1., 0x2e2a3e);
+        c.line((LEFT, BOTTOM), (542., BOTTOM), 1., t().border);
         if self.tab != 8 {
             f.button(c, rect(374., 652., 80., 32.), "确定", true);
         }

@@ -44,31 +44,31 @@ pub(super) fn checkbox(c: &Canvas, x: f32, y: f32, checked: bool) {
     c.fill(
         rect(x, y - 8., 16., 16.),
         4.,
-        if checked { PRIMARY } else { DISABLED },
+        if checked { t().primary } else { t().disabled },
     );
     if checked {
-        c.line((x + 3., y), (x + 7., y + 4.), 1.8, BG);
-        c.line((x + 7., y + 4.), (x + 13., y - 4.), 1.8, BG);
+        c.line((x + 3., y), (x + 7., y + 4.), 1.8, t().bg);
+        c.line((x + 7., y + 4.), (x + 13., y - 4.), 1.8, t().bg);
     } else {
-        c.fill(rect(x + 1., y - 7., 14., 14.), 3., BG);
+        c.fill(rect(x + 1., y - 7., 14., 14.), 3., t().bg);
     }
 }
 fn switch(c: &Canvas, x: f32, y: f32, checked: bool) {
     c.fill(
         rect(x, y - 9., 34., 18.),
         9.,
-        if checked { PRIMARY } else { 0x504d61 },
+        if checked { t().primary } else { t().switch_off },
     );
     c.fill(
         rect(x + if checked { 18. } else { 2. }, y - 7., 14., 14.),
         7.,
-        if checked { 0xffffff } else { 0xd1cfe0 },
+        if checked { t().knob_on } else { t().knob_off },
     );
 }
 fn risk(c: &Canvas, x: f32, y: f32) {
     let r = rect(x, y - 9., 58., 18.);
-    c.fill(r, 5., 0x44332b);
-    c.text("可能卡顿", r, Small, Center, WARN);
+    c.fill(r, 5., t().warn_surface);
+    c.text("可能卡顿", r, Small, Center, t().warn);
 }
 
 struct Page<'a> {
@@ -81,7 +81,7 @@ struct Page<'a> {
 impl Page<'_> {
     fn hint(&mut self, s: &str) {
         self.canvas
-            .text(s, rect(LEFT, self.y + 6., WIDTH, 38.), Hint, Left, SOFT);
+            .text(s, rect(LEFT, self.y + 6., WIDTH, 38.), Hint, Left, t().soft);
         self.y += 42.;
     }
     fn caption(&mut self, i: usize) {
@@ -90,23 +90,29 @@ impl Page<'_> {
             rect(LEFT, self.y, WIDTH, 22.),
             Heading,
             Left,
-            SOFT,
+            t().soft,
         );
         self.y += 26.;
     }
     fn modules(&mut self) {
         let c = self.canvas;
         self.caption(0);
-        c.fill(rect(LEFT, self.y, WIDTH, 198.), 9., CARD);
+        c.fill(rect(LEFT, self.y, WIDTH, 198.), 9., t().card);
         for (n, row) in self.ui.rows[1..10].iter().enumerate() {
             let x = LEFT + (n % 2) as f32 * 193.;
             let y = self.y + 4. + (n / 2) as f32 * 38.;
             let r = rect(x + 4., y, 185., 38.);
             self.hits.push((r, Op::Field(n + 1)));
             if over(self.frame, r) {
-                c.fill(r, 6., RAISED);
+                c.fill(r, 6., t().raised);
             }
-            c.text(&row.label, rect(x + 12., y, 128., 38.), Label, Left, TEXT);
+            c.text(
+                &row.label,
+                rect(x + 12., y, 128., 38.),
+                Label,
+                Left,
+                t().text,
+            );
             switch(c, x + 147., y + 19., self.ui.read(&row.key) == "1");
         }
         self.y += 198.;
@@ -136,22 +142,22 @@ impl Page<'_> {
                 right -= 28.;
                 let clear = rect(right + 2., mid - 13., 26., 26.);
                 if over(self.frame, clear) {
-                    c.fill(clear, 6., RAISED);
+                    c.fill(clear, 6., t().raised);
                 }
                 self.hits.push((clear, Op::Clear(i)));
-                c.symbol("Close", rect(right + 9., mid - 6., 12., 12.), SOFT);
+                c.symbol("Close", rect(right + 9., mid - 6., 12., 12.), t().soft);
             }
             right -= 43.;
             let change = rect(right, mid - 13., 43., 26.);
             if over(self.frame, change) {
-                c.fill(change, 5., RAISED);
+                c.fill(change, 5., t().raised);
             }
             c.text(
                 if set { "修改" } else { "设置" },
                 change,
                 Label,
                 Center,
-                if set { SOFT } else { PRIMARY },
+                if set { t().soft } else { t().primary },
             );
             self.hits.push((change, Op::Field(i)));
             right -= 6.;
@@ -160,14 +166,14 @@ impl Page<'_> {
             (c.measure(&label, if set { Key } else { Small }, 8192.).0 + 16.).min(right - 294.);
         let chip = rect(right - width, mid - 12., width, 24.);
         if set {
-            c.fill(chip, 6., RAISED);
+            c.fill(chip, 6., t().raised);
         }
         c.text(
             &label,
             chip,
             if set { Key } else { Small },
             Center,
-            if set { TEXT } else { DISABLED },
+            if set { t().text } else { t().disabled },
         );
         if !fixed {
             self.hits.push((chip, Op::Field(i)));
@@ -177,12 +183,12 @@ impl Page<'_> {
         self.canvas.fill(
             rect(LEFT, self.y, WIDTH, rows.iter().map(|r| r.1).sum()),
             9.,
-            CARD,
+            t().card,
         );
         for (n, &(i, h)) in rows.iter().enumerate() {
             if n > 0 {
                 self.canvas
-                    .line((168., self.y), (530., self.y), 1., 0x302d40);
+                    .line((168., self.y), (530., self.y), 1., t().raised);
             }
             self.row(i, h);
             self.y += h;
@@ -204,10 +210,10 @@ impl Page<'_> {
             } else {
                 ("每", "分钟清理一次", 212.)
             };
-            c.text(prefix, rect(192., y, x - 194., h), Label, Left, TEXT);
+            c.text(prefix, rect(192., y, x - 194., h), Label, Left, t().text);
             let area = rect(x, mid - 14., 62., 28.);
             field(c, self.frame, area, ui.read(&ui.rows[i + 1].key));
-            c.text(suffix, rect(x + 70., y, 148., h), Label, Left, TEXT);
+            c.text(suffix, rect(x + 70., y, 148., h), Label, Left, t().text);
             self.hits.extend([
                 (rect(164., y, x - 166., h), Op::Field(i)),
                 (area, Op::Field(i + 1)),
@@ -225,10 +231,16 @@ impl Page<'_> {
                 "Windows 10 及以上：合并相同内容的物理内存页（内存压缩 / 共享）。",
             ];
             if over(self.frame, r) {
-                c.fill(r, 6., RAISED);
+                c.fill(r, 6., t().raised);
             }
             checkbox(c, 168., mid, on);
-            c.text(&row.label, rect(192., y + 6., 200., 18.), Label, Left, TEXT);
+            c.text(
+                &row.label,
+                rect(192., y + 6., 200., 18.),
+                Label,
+                Left,
+                t().text,
+            );
             if machine::disruptive_option(&row.key) {
                 risk(c, 296., y + 15.);
             }
@@ -237,16 +249,28 @@ impl Page<'_> {
                 rect(192., y + 26., 338., h - 28.),
                 Hint,
                 Left,
-                SOFT,
+                t().soft,
             );
             self.hits.push((r, Op::Field(i)));
             return;
         }
         if ui.tab == 3 && matches!(row.kind, Text | Secret) {
             let secret = matches!(row.kind, Secret);
-            c.text(&row.label, rect(168., y + 6., 350., 18.), Small, Left, SOFT);
+            c.text(
+                &row.label,
+                rect(168., y + 6., 350., 18.),
+                Small,
+                Left,
+                t().soft,
+            );
             if secret {
-                c.text(" · 必填", rect(208., y + 6., 70., 18.), Small, Left, DANGER);
+                c.text(
+                    " · 必填",
+                    rect(208., y + 6., 70., 18.),
+                    Small,
+                    Left,
+                    t().danger,
+                );
             }
             let area = rect(168., y + 28., if secret { 326. } else { 362. }, h - 38.);
             field(c, self.frame, area, &v);
@@ -254,14 +278,14 @@ impl Page<'_> {
             if secret {
                 let eye = rect(500., y + 28., 30., 30.);
                 if over(self.frame, eye) {
-                    c.fill(eye, 6., RAISED);
+                    c.fill(eye, 6., t().raised);
                 }
                 c.text(
                     if ui.reveal { "\u{ed1a}" } else { "\u{e7b3}" },
                     eye,
                     Icon,
                     Center,
-                    SOFT,
+                    t().soft,
                 );
                 self.hits.push((eye, Op::Reveal));
             }
@@ -301,7 +325,7 @@ impl Page<'_> {
             _ => "",
         };
         if matches!(row.kind, Toggle) && over(self.frame, r) {
-            c.fill(r, 6., RAISED);
+            c.fill(r, 6., t().raised);
         }
         let center = if desc.is_empty() {
             mid
@@ -320,7 +344,7 @@ impl Page<'_> {
             rect(168., center - 10., 274., 20.),
             Label,
             Left,
-            TEXT,
+            t().text,
         );
         if !desc.is_empty() {
             let width = match row.kind {
@@ -331,9 +355,9 @@ impl Page<'_> {
             };
             let area = rect(168., center + 11., width, h - (center - y) - 12.);
             if row.key == "App.FontFamily" {
-                c.sample(desc, area, &v, SOFT);
+                c.sample(desc, area, &v, t().soft);
             } else {
-                c.text(desc, area, Hint, Left, SOFT);
+                c.text(desc, area, Hint, Left, t().soft);
             }
         }
         match row.kind {
@@ -349,33 +373,39 @@ impl Page<'_> {
             }
             Text => {
                 let a = rect(340., mid - 15., 190., 30.);
-                c.fill(a, 6., RAISED);
-                c.text(&v, rect(350., mid - 15., 152., 30.), Label, Left, TEXT);
-                c.symbol("ChevronDown", rect(508., mid - 6., 12., 12.), SOFT);
+                c.fill(a, 6., t().raised);
+                c.text(&v, rect(350., mid - 15., 152., 30.), Label, Left, t().text);
+                c.symbol("ChevronDown", rect(508., mid - 6., 12., 12.), t().soft);
                 self.hits.push((a, Op::Field(i)));
             }
             Scale => {
                 let auto = v.parse::<f32>().unwrap_or_default() == 0.;
                 let x = 316. + (ui.pct as f32 - 80.) * 110. / 120.;
-                c.fill(rect(316., mid - 2., 110., 4.), 2., BORDER);
+                c.fill(rect(316., mid - 2., 110., 4.), 2., t().outline);
                 if !auto {
-                    c.fill(rect(316., mid - 2., x - 316., 4.), 2., PRIMARY);
+                    c.fill(rect(316., mid - 2., x - 316., 4.), 2., t().primary);
                     self.hits
                         .push((rect(310., mid - 14., 122., 28.), Op::Slider));
                 }
                 c.fill(
                     rect(x - 6., mid - 6., 12., 12.),
                     6.,
-                    if auto { DISABLED } else { PRIMARY },
+                    if auto { t().disabled } else { t().primary },
                 );
                 let s = if auto {
                     "自动".into()
                 } else {
                     format!("{}%", ui.pct)
                 };
-                c.text(&s, rect(433., mid - 12., 39., 24.), Label, Right, TEXT);
+                c.text(&s, rect(433., mid - 12., 39., 24.), Label, Right, t().text);
                 checkbox(c, 484., mid, auto);
-                c.text("自动", rect(506., mid - 12., 26., 24.), Label, Left, TEXT);
+                c.text(
+                    "自动",
+                    rect(506., mid - 12., 26., 24.),
+                    Label,
+                    Left,
+                    t().text,
+                );
                 self.hits.push((rect(479., mid - 15., 55., 30.), Op::Auto));
             }
             Integer(_, _, suffix) => {
@@ -391,7 +421,7 @@ impl Page<'_> {
                     rect(x + 70., mid - 14., 80., 28.),
                     Label,
                     Left,
-                    TEXT,
+                    t().text,
                 );
                 self.hits.push((a, Op::Field(i)));
             }
@@ -408,14 +438,14 @@ impl Page<'_> {
                         a,
                         6.,
                         if active {
-                            PRIMARY
+                            t().primary
                         } else if over(self.frame, a) {
-                            BORDER
+                            t().outline
                         } else {
-                            RAISED
+                            t().raised
                         },
                     );
-                    c.text(s, a, Small, Center, if active { BG } else { TEXT });
+                    c.text(s, a, Small, Center, if active { t().bg } else { t().text });
                     self.hits.push((a, Op::Corner(n)));
                 }
             }
@@ -428,7 +458,7 @@ impl Page<'_> {
                         rect(286., mid - 15., 175., 30.),
                         Label,
                         Left,
-                        DISABLED,
+                        t().disabled,
                     );
                 }
                 let a = rect(474., mid - 15., 56., 30.);
@@ -442,12 +472,12 @@ impl Page<'_> {
                         a,
                         6.,
                         if over(self.frame, a) {
-                            0x513139
+                            t().danger_surface
                         } else {
-                            0x38252e
+                            t().danger_surface
                         },
                     );
-                    c.text(&row.default, a, Label, Center, DANGER);
+                    c.text(&row.default, a, Label, Center, t().danger);
                 } else {
                     self.frame.button(c, a, &row.default, false);
                 }
@@ -463,19 +493,33 @@ impl Page<'_> {
         let open = self.ui.expanded[group];
         let head = rect(LEFT, self.y, WIDTH, 50.);
         self.hits.push((head, Op::Expand(group)));
-        c.fill(head, 8., if over(self.frame, head) { RAISED } else { CARD });
-        c.text(title, rect(168., self.y + 6., 326., 19.), Label, Left, TEXT);
+        c.fill(
+            head,
+            8.,
+            if over(self.frame, head) {
+                t().raised
+            } else {
+                t().card
+            },
+        );
+        c.text(
+            title,
+            rect(168., self.y + 6., 326., 19.),
+            Label,
+            Left,
+            t().text,
+        );
         c.text(
             &format!("{summary} · {}", if enabled { "已开启" } else { "未开启" }),
             rect(168., self.y + 26., 326., 18.),
             Small,
             Left,
-            SOFT,
+            t().soft,
         );
         c.symbol(
             if open { "ChevronDown" } else { "ChevronRight" },
             rect(516., self.y + 19., 12., 12.),
-            SOFT,
+            t().soft,
         );
         self.y += 51.;
         if open {
@@ -488,14 +532,14 @@ impl Page<'_> {
             }
             if !enabled {
                 self.hits.truncate(start + 1);
-                c.dim(rect(LEFT, dim_from, WIDTH, self.y - dim_from), CARD);
+                c.dim(rect(LEFT, dim_from, WIDTH, self.y - dim_from), t().card);
             }
         }
         self.y += 4.;
     }
     fn about(&mut self) {
         let c = self.canvas;
-        c.fill(rect(LEFT, self.y, WIDTH, 86.), 9., CARD);
+        c.fill(rect(LEFT, self.y, WIDTH, 86.), 9., t().card);
         if let Ok(bitmap) = c.bitmap(include_bytes!("../../../src/app.png"), 88) {
             c.picture(&bitmap, rect(176., self.y + 21., 44., 44.), 1., (0., 0.));
         }
@@ -504,7 +548,7 @@ impl Page<'_> {
             rect(236., self.y + 18., 280., 26.),
             Number,
             Left,
-            TEXT,
+            t().text,
         );
         c.text(
             concat!(
@@ -515,7 +559,7 @@ impl Page<'_> {
             rect(236., self.y + 44., 300., 20.),
             Label,
             Left,
-            SOFT,
+            t().soft,
         );
         self.y += 98.;
         for (i, row) in self.ui.rows.iter().enumerate() {
@@ -529,7 +573,7 @@ impl Page<'_> {
             rect(LEFT, self.y, WIDTH, 22.),
             Heading,
             Left,
-            SOFT,
+            t().soft,
         );
         self.y += 26.;
         for line in include_str!("../../../CHANGELOG.md")
@@ -550,7 +594,7 @@ impl Page<'_> {
                 c.measure(&s, Hint, 362.).1 + 7.
             };
             if self.y + h >= TOP && self.y <= BOTTOM {
-                c.fill(rect(LEFT, self.y, WIDTH, h), 0., CARD);
+                c.fill(rect(LEFT, self.y, WIDTH, h), 0., t().card);
                 c.text(
                     &s,
                     rect(168., self.y + 3., 362., h - 3.),
@@ -563,11 +607,11 @@ impl Page<'_> {
                     },
                     Left,
                     if title {
-                        PRIMARY
+                        t().primary
                     } else if section {
-                        TEXT
+                        t().text
                     } else {
-                        SOFT
+                        t().soft
                     },
                 );
             }
@@ -591,7 +635,7 @@ impl Settings {
                 rect(LEFT, start, 165., 30.),
                 Number,
                 Left,
-                TEXT,
+                t().text,
             );
             p.y += 40.;
         }
@@ -612,9 +656,9 @@ impl Settings {
             1 => p.modules(),
             2 => {
                 let (s, tint) = if self.installed {
-                    ("OneBoxSvc 已接管特权清理", 0x79d7ae)
+                    ("OneBoxSvc 已接管特权清理", t().success)
                 } else {
-                    ("OneBoxSvc 未安装", WARN)
+                    ("OneBoxSvc 未安装", t().warn)
                 };
                 c.text(s, rect(300., start, 242., 30.), Small, Right, tint);
                 p.caption(0);

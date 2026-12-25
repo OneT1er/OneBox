@@ -10,6 +10,7 @@ mod images;
 mod input;
 mod launcher;
 mod machine;
+mod modules;
 mod panel;
 mod prefs;
 mod screenshot;
@@ -19,10 +20,12 @@ mod storage;
 mod studio;
 mod symbols;
 mod text_window;
+mod theme;
 mod timestamp;
 mod toast;
 mod translate;
 mod translated_image;
+mod ui;
 mod updates;
 use onebox::wire;
 
@@ -109,6 +112,7 @@ fn run(smoke: Option<PathBuf>, with_service: bool, normal_launch: bool) -> Resul
             Some(instance),
             None,
         )?;
+        theme::reload();
         let mut app = App::new(hwnd, smoke, with_service);
         app.init()?;
         if normal_launch {

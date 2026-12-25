@@ -390,6 +390,9 @@ impl Canvas {
         }
     }
     pub fn fill(&self, bounds: Rect, radius: f32, rgb: u32) {
+        // A large radius means "capsule"; keep both axes circular.
+        let side = (bounds.right - bounds.left).min(bounds.bottom - bounds.top);
+        let radius = radius.min(side * 0.5).max(0.);
         unsafe {
             self.brush.SetColor(&color(rgb));
             self.target.FillRoundedRectangle(

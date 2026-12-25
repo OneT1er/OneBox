@@ -1,5 +1,6 @@
 //! Modal text fields. Standard dialog units and the native edit control keep
 //! keyboard navigation, IME, password masking and clipboard behavior intact.
+use crate::theme::{self, t};
 use windows::{
     Win32::{
         Foundation::*,
@@ -77,11 +78,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_CTLCOLORDLG | WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let dc = HDC(wp.0 as *mut _);
                 let bg = if msg == WM_CTLCOLOREDIT {
-                    COLORREF(0x413332)
+                    COLORREF(theme::bgr(t().outline))
                 } else {
-                    COLORREF(0x28201e)
+                    COLORREF(theme::bgr(t().card))
                 };
-                SetTextColor(dc, COLORREF(0xfaf0f1));
+                SetTextColor(dc, COLORREF(theme::bgr(t().text)));
                 SetBkColor(dc, bg);
                 SetDCBrushColor(dc, bg);
                 GetStockObject(DC_BRUSH).0 as isize
@@ -289,7 +290,7 @@ impl Content for Capture {
                 rect(12., 48., 316., 40.),
                 Number,
                 Center,
-                0xa9a6c4,
+                t().soft,
             );
         } else {
             let label = shortcut_name(self.value);
@@ -302,17 +303,17 @@ impl Content for Capture {
             for (i, s) in parts.iter().enumerate() {
                 let w = width(s) * scale;
                 if i > 0 {
-                    c.text("+", rect(x, 48., 18. * scale, 36.), Label, Center, 0xa9a6c4);
+                    c.text("+", rect(x, 48., 18. * scale, 36.), Label, Center, t().soft);
                     x += 18. * scale;
                 }
-                c.fill(rect(x, 48., w, 36.), 6., 0x4a4660);
-                c.fill(rect(x + 1., 49., w - 2., 32.), 5., 0x2b2839);
+                c.fill(rect(x, 48., w, 36.), 6., t().switch_off);
+                c.fill(rect(x + 1., 49., w - 2., 32.), 5., t().raised);
                 c.text(
                     s,
                     rect(x, 48., w, 33.),
                     if scale < 0.8 { Small } else { Brand },
                     Center,
-                    0xf2f1fa,
+                    t().text,
                 );
                 x += w;
             }
@@ -326,7 +327,7 @@ impl Content for Capture {
             rect(10., 92., 320., 22.),
             Label,
             Center,
-            0xa9a6c4,
+            t().soft,
         );
         if self.warning {
             c.text(
@@ -334,7 +335,7 @@ impl Content for Capture {
                 rect(10., 114., 320., 22.),
                 Small,
                 Center,
-                0xffac76,
+                t().warn,
             );
         }
         f.button(c, rect(172., 146., 72., 32.), "取消", false);

@@ -117,7 +117,7 @@ fn summary(rows: &[&Item]) -> String {
         .join(" · ")
 }
 fn pin(c: &Canvas, x: f32, y: f32, set: bool) {
-    let tint = if set { PRIMARY } else { DISABLED };
+    let tint = if set { t().primary } else { t().disabled };
     let outline = [
         (4., 2.),
         (12., 2.),
@@ -170,8 +170,14 @@ impl Settings {
                 count(TYPES[2])
             )
         };
-        c.text(&stats, rect(255., y - 40., 287., 30.), Small, Right, SOFT);
-        c.fill(rect(LEFT, y, WIDTH, 73.), 9., CARD);
+        c.text(
+            &stats,
+            rect(255., y - 40., 287., 30.),
+            Small,
+            Right,
+            t().soft,
+        );
+        c.fill(rect(LEFT, y, WIDTH, 73.), 9., t().card);
         for (i, row) in self.rows.iter().take(3).enumerate() {
             let x = LEFT + 12. + i as f32 * 124.;
             let r = rect(x, y + 30., 114., 31.);
@@ -180,7 +186,7 @@ impl Settings {
                 rect(x, y + 8., 112., 18.),
                 Small,
                 Left,
-                [SOFT, WARN, DANGER][i],
+                [t().soft, t().warn, t().danger][i],
             );
             field(c, f, r, self.read(&row.key));
             c.text(
@@ -188,7 +194,7 @@ impl Settings {
                 rect(x + 80., y + 30., 26., 31.),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
             hits.push((r, Op::Field(i)));
         }
@@ -213,19 +219,19 @@ impl Settings {
             self.groups.collapsed.set(Some(closed));
         }
         let filter = self.groups.filter;
-        c.fill(rect(LEFT, y, 306., 32.), 7., CARD);
+        c.fill(rect(LEFT, y, 306., 32.), 7., t().card);
         for (i, label) in ["全部", "温度", "风扇", "控制"].iter().enumerate() {
             let n = items.iter().filter(|it| i == 0 || i == it.ty + 1).count();
             let r = rect(LEFT + 2. + i as f32 * 75.5, y + 2., 75.5, 28.);
             if filter == i || over(f, r) {
-                c.fill(r, 6., if i == filter { 0x403b5c } else { RAISED });
+                c.fill(r, 6., if i == filter { t().active } else { t().raised });
             }
             c.text(
                 &format!("{label} {n}"),
                 r,
                 if i == filter { Heading } else { Label },
                 Center,
-                if i == filter { TEXT } else { SOFT },
+                if i == filter { t().text } else { t().soft },
             );
             hits.push((r, Op::Filter(i)));
         }
@@ -235,13 +241,13 @@ impl Settings {
         y += 42.;
         let warn = self.read("Temp.WarnC").parse::<f32>().unwrap_or(80.);
         if items.is_empty() {
-            c.fill(rect(LEFT, y, WIDTH, 44.), 9., CARD);
+            c.fill(rect(LEFT, y, WIDTH, 44.), 9., t().card);
             c.text(
                 "暂无指标，点击上方「添加」选择传感器",
                 rect(170., y, 350., 44.),
                 Label,
                 Left,
-                SOFT,
+                t().soft,
             );
             y += 50.;
         }
@@ -259,11 +265,11 @@ impl Settings {
             } else {
                 36.
             };
-            c.fill(rect(LEFT, y, WIDTH, h), 9., CARD);
+            c.fill(rect(LEFT, y, WIDTH, h), 9., t().card);
             let r = rect(LEFT, y, WIDTH, 36.);
             hits.push((r, Op::Group(i)));
             if over(f, r) {
-                c.fill(r, 8., RAISED);
+                c.fill(r, 8., t().raised);
             }
             c.symbol(
                 if expanded {
@@ -272,7 +278,7 @@ impl Settings {
                     "ChevronRight"
                 },
                 rect(168., y + 12., 12., 12.),
-                SOFT,
+                t().soft,
             );
             let width = c.measure(category, Heading, 8192.).0;
             c.text(
@@ -280,14 +286,14 @@ impl Settings {
                 rect(188., y, width + 4., 36.),
                 Heading,
                 Left,
-                TEXT,
+                t().text,
             );
             c.text(
                 &format!("{} 项", group.len()),
                 rect(198. + width, y, 48., 36.),
                 Small,
                 Left,
-                SOFT,
+                t().soft,
             );
             let hot = |it: &Item| it.ty == 0 && it.value.is_some_and(|n| n >= warn);
             if !expanded {
@@ -297,9 +303,9 @@ impl Settings {
                     Small,
                     Right,
                     if group.iter().any(|it| hot(it)) {
-                        WARN
+                        t().warn
                     } else {
-                        SOFT
+                        t().soft
                     },
                 );
                 y += 42.;
@@ -309,18 +315,18 @@ impl Settings {
             for it in group {
                 let alert = hot(it);
                 if alert {
-                    c.fill(rect(160., y, 378., 32.), 6., 0x483127);
+                    c.fill(rect(160., y, 378., 32.), 6., t().warn_surface);
                 }
-                c.symbol(it.symbol, rect(168., y + 10., 12., 12.), SOFT);
+                c.symbol(it.symbol, rect(168., y + 10., 12., 12.), t().soft);
                 let label = present_metric(it.key);
                 let w = c.measure(label, Label, 8192.).0.min(130.);
-                c.text(label, rect(188., y, w + 2., 32.), Label, Left, TEXT);
+                c.text(label, rect(188., y, w + 2., 32.), Label, Left, t().text);
                 c.text(
                     &it.source,
                     rect(196. + w, y, 205. - w, 32.),
                     Small,
                     Left,
-                    DISABLED,
+                    t().disabled,
                 );
                 c.text(
                     &reading(it.value, it.ty),
@@ -328,23 +334,23 @@ impl Settings {
                     if it.value.is_some() { Heading } else { Small },
                     Right,
                     if alert {
-                        WARN
+                        t().warn
                     } else if it.value.is_none() {
-                        SOFT
+                        t().soft
                     } else {
-                        TEXT
+                        t().text
                     },
                 );
                 for (x, action) in [(482., Op::Pin(it.index)), (508., Op::More(it.index))] {
                     let r = rect(x, y + 3., 26., 26.);
                     hits.push((r, action));
                     if over(f, r) {
-                        c.fill(r, 6., 0x39344f);
+                        c.fill(r, 6., t().selected);
                     }
                 }
                 pin(c, 487., y + 8., pins.contains(it.key));
                 for j in 0..3 {
-                    c.fill(rect(514.5 + j as f32 * 5., y + 14.5, 3., 3.), 1.5, SOFT);
+                    c.fill(rect(514.5 + j as f32 * 5., y + 14.5, 3., 3.), 1.5, t().soft);
                 }
                 y += 32.;
             }
@@ -355,7 +361,7 @@ impl Settings {
             rect(LEFT, y + 4., WIDTH, 36.),
             Hint,
             Left,
-            SOFT,
+            t().soft,
         );
         y + 18.
     }

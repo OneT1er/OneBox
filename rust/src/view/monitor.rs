@@ -2,8 +2,7 @@ use super::*;
 use crate::history;
 use std::collections::VecDeque;
 
-const DANGER: u32 = 0xff777e;
-const PALETTE: [u32; 3] = [0xaaa9ff, 0x70d9c4, 0xe9b58c];
+const PALETTE: [u32; 3] = [t().accent_text, t().series[1], t().series[2]];
 
 struct Tile {
     key: String,
@@ -145,9 +144,9 @@ impl Monitor {
         }
         let value = t.value()?;
         if value >= self.critical {
-            Some(DANGER)
+            Some(t().danger)
         } else if value >= self.warn {
-            Some(WARN)
+            Some(t().warn)
         } else {
             None
         }
@@ -164,17 +163,17 @@ impl Monitor {
             card,
             10.,
             if hover == Some(Action::Monitor) {
-                0x2d2c3e
+                t().raised
             } else {
-                CARD
+                t().card
             },
         );
         hits.push(Hit(card, Action::Monitor));
         let mut y = top;
         if self.pinned.is_empty() {
-            c.symbol("Temperature", rect(19., y + 13., 14., 14.), PRIMARY);
-            c.text("硬件监控", rect(39., y, 170., 40.), Heading, Left, TEXT);
-            c.symbol("ChevronDown", rect(247., y + 13., 14., 14.), SOFT);
+            c.symbol("Temperature", rect(19., y + 13., 14., 14.), t().primary);
+            c.text("硬件监控", rect(39., y, 170., 40.), Heading, Left, t().text);
+            c.symbol("ChevronDown", rect(247., y + 13., 14., 14.), t().soft);
             y += 40.;
         }
         for row in self.pinned.chunks(3) {
@@ -184,7 +183,7 @@ impl Monitor {
                 let alarm = self.alarm(t);
                 let tint = alarm.unwrap_or(PALETTE[i]);
                 if i > 0 {
-                    c.line((x, y + 13.), (x, y + 61.), 1., 0x3b3950);
+                    c.line((x, y + 13.), (x, y + 61.), 1., t().border);
                 }
                 if row.len() < 3 && t.name.chars().count() <= 4 && t.unit == "°" {
                     c.text(
@@ -199,7 +198,7 @@ impl Monitor {
                         rect(x + w - 62., y + 4., 50., 26.),
                         Number,
                         Right,
-                        alarm.unwrap_or(TEXT),
+                        alarm.unwrap_or(t().text),
                     );
                     t.spark(c, rect(x + 11., y + 36., w - 23., 25.), tint, self.gap);
                 } else {
@@ -215,7 +214,7 @@ impl Monitor {
                         rect(x + 3., y + 20., w - 6., 24.),
                         if t.unit == " rpm" { Brand } else { Number },
                         Center,
-                        alarm.unwrap_or(TEXT),
+                        alarm.unwrap_or(t().text),
                     );
                     t.spark(c, rect(x + 11., y + 48., w - 22., 16.), tint, self.gap);
                 }
@@ -229,14 +228,20 @@ impl Monitor {
             for row in self.rest.chunks(3) {
                 for (i, t) in row.iter().enumerate() {
                     let x = 17. + i as f32 * 83.;
-                    c.fill(rect(x, y, 80., 46.), 6., RAISED);
-                    c.text(&t.name, rect(x + 3., y + 2., 74., 20.), Small, Center, SOFT);
+                    c.fill(rect(x, y, 80., 46.), 6., t().raised);
+                    c.text(
+                        &t.name,
+                        rect(x + 3., y + 2., 74., 20.),
+                        Small,
+                        Center,
+                        t().soft,
+                    );
                     c.text(
                         &t.text(),
                         rect(x + 2., y + 20., 76., 23.),
                         Heading,
                         Center,
-                        self.alarm(t).unwrap_or(TEXT),
+                        self.alarm(t).unwrap_or(t().text),
                     );
                 }
                 y += 50.;
@@ -249,11 +254,11 @@ impl Monitor {
             more,
             6.,
             if warning.is_some() {
-                0x483036
+                t().warn_surface
             } else if hover == Some(Action::MoreMetrics) {
-                HOVER
+                t().hover
             } else {
-                RAISED
+                t().raised
             },
         );
         if let Some(t) = warning {
@@ -262,7 +267,7 @@ impl Monitor {
                 rect(25., y, 159., 29.),
                 Small,
                 Left,
-                self.alarm(t).unwrap_or(WARN),
+                self.alarm(t).unwrap_or(t().warn),
             );
         }
         let label = if self.more {
@@ -270,7 +275,7 @@ impl Monitor {
         } else {
             format!("另 {} 项", self.rest.len())
         };
-        c.text(&label, rect(184., y, 53., 29.), Small, Right, SOFT);
+        c.text(&label, rect(184., y, 53., 29.), Small, Right, t().soft);
         c.symbol(
             if self.more {
                 "ChevronUp"
@@ -278,7 +283,7 @@ impl Monitor {
                 "ChevronDown"
             },
             rect(242., y + 9., 11., 11.),
-            SOFT,
+            t().soft,
         );
     }
 }
@@ -328,11 +333,11 @@ mod tests {
         };
         m.update(Some(&s));
         assert_eq!(m.hottest().unwrap().name, "显卡");
-        assert_eq!(m.alarm(m.hottest().unwrap()), Some(DANGER));
+        assert_eq!(m.alarm(m.hottest().unwrap()), Some(t().danger));
         assert_eq!(m.rest[0].text(), "1984 rpm");
         s.metrics[0].value = Some(80.);
         m.update(Some(&s));
-        assert_eq!(m.alarm(m.hottest().unwrap()), Some(WARN));
+        assert_eq!(m.alarm(m.hottest().unwrap()), Some(t().warn));
         m.update(None);
         assert_eq!(m.rest[1].text(), "--");
         assert!(m.hottest().is_none());

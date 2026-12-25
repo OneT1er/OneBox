@@ -2,14 +2,10 @@
 //! messages are dispatched inside TrackPopupMenu's nested message loop.
 use super::*;
 use crate::drawing::{Align::Left, Canvas, Font::*, rect};
+use crate::theme::{self, t};
 use std::cell::RefCell;
 use windows::Win32::UI::{Controls::*, HiDpi::GetDpiForWindow};
 
-const BASE: u32 = 0x17151f;
-const SOFT: u32 = 0xa9a6c4;
-const TEXT: u32 = 0xf2f1fa;
-const ACCENT: u32 = 0xaaa9ff;
-const BORDER: u32 = 0x363249;
 const HEADER: u32 = u32::MAX - 1;
 struct Paint {
     canvas: Canvas,
@@ -37,36 +33,36 @@ fn height(id: u32) -> f32 {
 }
 fn row(c: &Canvas, id: u32, label: &str, y: f32, width: f32, selected: bool, checked: bool) {
     let h = height(id);
-    c.fill(rect(0., y, width, h), 0., BASE);
+    c.fill(rect(0., y, width, h), 0., t().bg);
     if id == 0 {
-        c.line((10., y + 4.), (width - 10., y + 4.), 1., BORDER);
+        c.line((10., y + 4.), (width - 10., y + 4.), 1., t().border);
     } else if id == HEADER {
-        c.fill(rect(13., y + 13., 18., 18.), 5., 0x8e8cd8);
-        c.fill(rect(17., y + 17., 10., 10.), 3., BASE);
-        c.fill(rect(22., y + 22., 5., 5.), 1.5, 0xd3d1ff);
-        c.text("OneBox", rect(39., y, 62., h), Brand, Left, TEXT);
+        c.fill(rect(13., y + 13., 18., 18.), 5., t().primary);
+        c.fill(rect(17., y + 17., 10., 10.), 3., t().bg);
+        c.fill(rect(22., y + 22., 5., 5.), 1.5, t().accent_text);
+        c.text("OneBox", rect(39., y, 62., h), Brand, Left, t().text);
         c.text(
             concat!("v", env!("CARGO_PKG_VERSION")),
             rect(101., y, width - 115., h),
             Small,
             Left,
-            SOFT,
+            t().soft,
         );
-        c.line((10., y + h - 1.), (width - 10., y + h - 1.), 1., BORDER);
+        c.line((10., y + h - 1.), (width - 10., y + h - 1.), 1., t().border);
     } else {
         if selected {
-            c.fill(rect(4., y + 1., width - 8., h - 2.), 6., 0x36324f);
+            c.fill(rect(4., y + 1., width - 8., h - 2.), 6., t().active);
         }
         if checked {
-            c.line((13., y + 16.), (17., y + 20.), 1.7, ACCENT);
-            c.line((17., y + 20.), (24., y + 12.), 1.7, ACCENT);
+            c.line((13., y + 16.), (17., y + 20.), 1.7, t().accent_text);
+            c.line((17., y + 20.), (24., y + 12.), 1.7, t().accent_text);
         }
         c.text(
             label,
             rect(33., y, width - 46., h),
             Label,
             Left,
-            if checked { ACCENT } else { TEXT },
+            if checked { t().accent_text } else { t().text },
         );
     }
 }
@@ -88,7 +84,7 @@ impl Theme {
         })
         .ok()?;
         unsafe {
-            let brush = CreateSolidBrush(COLORREF(0x1f1517));
+            let brush = CreateSolidBrush(COLORREF(theme::bgr(t().bg)));
             if brush.is_invalid() {
                 return None;
             }

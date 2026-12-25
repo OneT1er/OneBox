@@ -207,7 +207,7 @@ impl Picker {
     fn draw_list(&mut self, c: &Canvas, f: Frame) {
         let search = rect(16., 48., 390., 32.);
         field(c, f, search, "");
-        c.text("\u{e721}", rect(21., 48., 21., 32.), Icon, Center, SOFT);
+        c.text("\u{e721}", rect(21., 48., 21., 32.), Icon, Center, t().soft);
         let empty = self.query.is_empty();
         c.text(
             if empty {
@@ -218,18 +218,18 @@ impl Picker {
             rect(45., 48., 350., 32.),
             Label,
             Left,
-            if empty { DISABLED } else { TEXT },
+            if empty { t().disabled } else { t().text },
         );
         let ty = rect(414., 48., 170., 32.);
-        c.fill(ty, 6., RAISED);
+        c.fill(ty, 6., t().raised);
         c.text(
             &self.type_label(self.ty),
             rect(425., 48., 133., 32.),
             Label,
             Left,
-            TEXT,
+            t().text,
         );
-        c.symbol("ChevronDown", rect(562., 58., 12., 12.), SOFT);
+        c.symbol("ChevronDown", rect(562., 58., 12., 12.), t().soft);
         self.hits
             .extend([(search, Action::Search), (ty, Action::Type)]);
         let mut all = [0usize; 7];
@@ -257,7 +257,7 @@ impl Picker {
                 available[0]
             )
         };
-        c.text(&hint, rect(18., 84., 564., 24.), Small, Left, SOFT);
+        c.text(&hint, rect(18., 84., 564., 24.), Small, Left, t().soft);
         let mut y = LIST_TOP;
         for (i, title) in std::iter::once("全部").chain(CATEGORIES).enumerate() {
             if i > 0 && all[i] == 0 {
@@ -266,24 +266,24 @@ impl Picker {
             let r = rect(16., y, 132., 36.);
             let active = i == self.group;
             if active || over(f, r) {
-                c.fill(r, 8., if active { RAISED } else { CARD });
+                c.fill(r, 8., if active { t().raised } else { t().card });
             }
             if active {
-                c.fill(rect(26., y + 15., 6., 6.), 3., PRIMARY);
+                c.fill(rect(26., y + 15., 6., 6.), 3., t().primary);
             }
             c.text(
                 title,
                 rect(40., y, 76., 36.),
                 if active { Heading } else { Label },
                 Left,
-                if active { TEXT } else { SOFT },
+                if active { t().text } else { t().soft },
             );
             c.text(
                 &available[i].to_string(),
                 rect(115., y, 23., 36.),
                 Small,
                 Right,
-                SOFT,
+                t().soft,
             );
             self.hits.push((r, Action::Group(i)));
             y += 38.;
@@ -294,7 +294,7 @@ impl Picker {
         self.limit = (extent - height).max(0.);
         self.offset = self.offset.min(self.limit);
         let list = rect(156., LIST_TOP, 428., height);
-        c.fill(list, 9., CARD);
+        c.fill(list, 9., t().card);
         if visible.is_empty() {
             c.text(
                 if all[0] == 0 {
@@ -305,7 +305,7 @@ impl Picker {
                 rect(168., LIST_TOP + 4., 380., 40.),
                 Label,
                 Left,
-                SOFT,
+                t().soft,
             );
         }
         c.clip(list, || {
@@ -325,16 +325,20 @@ impl Picker {
                     hit.bottom = hit.bottom.min(LIST_BOTTOM);
                     self.hits.push((hit, Action::Pick(i)));
                     if over(f, r) || checked {
-                        c.fill(r, 6., if checked { 0x352f4d } else { RAISED });
+                        c.fill(r, 6., if checked { t().active } else { t().raised });
                     }
                     pages::checkbox(c, 168., mid, checked);
                 } else {
-                    c.symbol("Success", rect(168., mid - 8., 16., 16.), DISABLED);
+                    c.symbol("Success", rect(168., mid - 8., 16., 16.), t().disabled);
                 }
                 let mut fields = item.choice.id.split('|').skip(1);
                 let hardware = fields.next().unwrap_or_default();
                 let sensor = fields.next().unwrap_or_default();
-                let tint = if item.existing { DISABLED } else { TEXT };
+                let tint = if item.existing {
+                    t().disabled
+                } else {
+                    t().text
+                };
                 c.text(
                     sensor,
                     rect(
@@ -353,7 +357,7 @@ impl Picker {
                         rect(420., r.top + 4., 60., 20.),
                         Small,
                         Right,
-                        SOFT,
+                        t().soft,
                     );
                 }
                 c.text(
@@ -361,7 +365,11 @@ impl Picker {
                     rect(194., r.top + 25., 292., 16.),
                     Small,
                     Left,
-                    if item.existing { DISABLED } else { SOFT },
+                    if item.existing {
+                        t().disabled
+                    } else {
+                        t().soft
+                    },
                 );
                 c.text(
                     &reading(item.value, self.ty),
@@ -377,16 +385,16 @@ impl Picker {
             c.fill(
                 rect(578., LIST_TOP + self.offset * scale, 3., height * scale),
                 1.5,
-                DISABLED,
+                t().disabled,
             );
         }
     }
     fn form(&mut self, c: &Canvas, f: Frame) {
         let choice = self.picks.last();
         let (name, x, y) = if self.editing {
-            c.text("显示名称", rect(16., 44., 380., 22.), Small, Left, SOFT);
-            c.text("图标", rect(16., 110., 380., 22.), Small, Left, SOFT);
-            c.text("传感器", rect(16., 182., 380., 22.), Small, Left, SOFT);
+            c.text("显示名称", rect(16., 44., 380., 22.), Small, Left, t().soft);
+            c.text("图标", rect(16., 110., 380., 22.), Small, Left, t().soft);
+            c.text("传感器", rect(16., 182., 380., 22.), Small, Left, t().soft);
             let r = rect(16., 206., 388., 32.);
             let id = &self.picks[0].id;
             let available = self.pool.iter().any(|s| history::matches(id, &s.choice.id));
@@ -395,18 +403,18 @@ impl Picker {
             } else {
                 format!("当前暂不可用 — {}", source(id))
             };
-            c.fill(r, 6., RAISED);
-            c.text(&title, rect(24., 206., 348., 32.), Label, Left, TEXT);
-            c.symbol("ChevronDown", rect(382., 216., 12., 12.), SOFT);
+            c.fill(r, 6., t().raised);
+            c.text(&title, rect(24., 206., 348., 32.), Label, Left, t().text);
+            c.symbol("ChevronDown", rect(382., 216., 12., 12.), t().soft);
             self.hits.push((r, Action::Sensor));
             (rect(16., 68., 388., 32.), 16., 136.)
         } else {
-            c.fill(rect(16., 426., 568., 110.), 9., CARD);
+            c.fill(rect(16., 426., 568., 110.), 9., t().card);
             let title = choice.map_or_else(
                 || "勾选传感器后可修改显示名称和图标".into(),
                 |s| format!("编辑 · {}", source(&s.id)),
             );
-            c.text(&title, rect(28., 432., 544., 25.), Label, Left, SOFT);
+            c.text(&title, rect(28., 432., 544., 25.), Label, Left, t().soft);
             (rect(28., 459., 544., 30.), 28., 496.)
         };
         field(c, f, name, choice.map_or("", |p| &p.name));
@@ -418,17 +426,17 @@ impl Picker {
             let area = rect(x, y, 34., 32.);
             let active = choice.is_some_and(|v| v.icon == *id);
             if active || over(f, area) {
-                c.fill(area, 6., if active { 0x494268 } else { RAISED });
+                c.fill(area, 6., if active { t().primary } else { t().raised });
             }
             c.symbol(
                 symbol,
                 rect(x + 8., y + 7., 18., 18.),
                 if active {
-                    TEXT
+                    t().text
                 } else if choice.is_some() {
-                    SOFT
+                    t().soft
                 } else {
-                    DISABLED
+                    t().disabled
                 },
             );
             if choice.is_some() {
@@ -446,7 +454,7 @@ impl Picker {
                 rect(16., top, 212., 32.),
                 Label,
                 Left,
-                SOFT,
+                t().soft,
             );
         }
         if choice.is_some() {
@@ -462,8 +470,8 @@ impl Picker {
             );
             self.hits.push((save, Action::Accept));
         } else {
-            c.fill(save, 6., RAISED);
-            c.text("确认添加", save, Label, Center, DISABLED);
+            c.fill(save, 6., t().raised);
+            c.text("确认添加", save, Label, Center, t().disabled);
         }
     }
 }

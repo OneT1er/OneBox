@@ -1,5 +1,6 @@
 //! Modeless translation editor. Native EDIT children keep IME, range
 //! selection, undo and clipboard shortcuts. The shell uses the panel theme.
+use crate::theme::{self, t};
 use crate::{
     clipboard,
     desktop::{self, Popup},
@@ -240,31 +241,31 @@ impl Editor {
         f.header(c, "Translate", "翻译");
         let (w, h) = (f.width, f.height);
         let mid = w / 2.;
-        c.symbol("Settings", rect(w - 60., 12., 16., 16.), 0xa9a6c4);
+        c.symbol("Settings", rect(w - 60., 12., 16., 16.), t().soft);
         for (x, id) in [(12., self.from), (190., self.to)] {
-            c.fill(rect(x, 40., 130., 32.), 6., 0x2b2839);
+            c.fill(rect(x, 40., 130., 32.), 6., t().raised);
             c.text(
                 LANGS[id].1,
                 rect(x + 10., 40., 96., 32.),
                 Label,
                 Left,
-                0xf2f1fa,
+                t().text,
             );
-            c.symbol("ChevronDown", rect(x + 106., 50., 12., 12.), 0xa9a6c4);
+            c.symbol("ChevronDown", rect(x + 106., 50., 12., 12.), t().soft);
         }
         f.button(c, rect(150., 40., 32., 32.), "⇄", false);
-        for (x, bg) in [(12., 0x211e2c), (mid + 4., 0x1c1a26)] {
+        for (x, bg) in [(12., t().card), (mid + 4., t().well)] {
             c.fill(rect(x, 82., mid - 16., h - 118.), 10., bg);
-            c.line((x + 12., h - 80.), (x + mid - 28., h - 80.), 1., 0x2e2a3e);
+            c.line((x + 12., h - 80.), (x + mid - 28., h - 80.), 1., t().border);
         }
         c.text(
             &format!("{count} 字"),
             rect(26., h - 80., (mid - 194.).max(28.), 44.),
             Small,
             Left,
-            0xa9a6c4,
+            t().soft,
         );
-        c.symbol("Close", rect(mid - 164., h - 65., 14., 14.), 0xa9a6c4);
+        c.symbol("Close", rect(mid - 164., h - 65., 14., 14.), t().soft);
         f.button(
             c,
             rect(mid - 136., h - 74., 124., 32.),
@@ -276,7 +277,7 @@ impl Editor {
             rect(mid + 18., h - 80., (mid - 145.).max(45.), 44.),
             Small,
             Left,
-            0xa9a6c4,
+            t().soft,
         );
         f.button(c, rect(w - 122., h - 74., 102., 32.), "复制译文", false);
         c.text(
@@ -284,7 +285,7 @@ impl Editor {
             rect(12., h - 36., w - 24., 32.),
             Small,
             Center,
-            0x8e8bae,
+            t().faint,
         );
     }
     fn paint(&mut self, dc: HDC) -> Result<()> {
@@ -441,12 +442,12 @@ impl Editor {
                 WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                     let dc = HDC(wp.0 as *mut _);
                     let bg = COLORREF(if lp.0 == self.dst.0 as isize {
-                        0x261a1c
+                        theme::bgr(t().well)
                     } else {
-                        0x2c1e21
+                        theme::bgr(t().card)
                     });
                     SetBkColor(dc, bg);
-                    SetTextColor(dc, COLORREF(0xfaf1f2));
+                    SetTextColor(dc, COLORREF(theme::bgr(t().text)));
                     SetDCBrushColor(dc, bg);
                     return Ok(Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize)));
                 }

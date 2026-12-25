@@ -1,6 +1,7 @@
 //! A native EDIT overlay lets the layered settings window use IME, selection,
 //! paste and password masking without opening another form.
 use super::*;
+use crate::theme::{self, t};
 use crate::{desktop::bounds, drawing::Rect};
 use windows::{
     Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL},
@@ -74,9 +75,9 @@ fn run(
                         right: w,
                         bottom: h,
                     };
-                    SetDCBrushColor(dc, COLORREF(0xd88c8e));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().primary)));
                     FillRect(dc, &area, brush);
-                    SetDCBrushColor(dc, COLORREF(0x1f1517));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().bg)));
                     FillRect(
                         dc,
                         &RECT {
@@ -91,9 +92,9 @@ fn run(
                 }
                 WM_CTLCOLOREDIT => {
                     let dc = HDC(wp.0 as *mut _);
-                    SetTextColor(dc, COLORREF(0xfaf1f2));
-                    SetBkColor(dc, COLORREF(0x1f1517));
-                    SetDCBrushColor(dc, COLORREF(0x1f1517));
+                    SetTextColor(dc, COLORREF(theme::bgr(t().text)));
+                    SetBkColor(dc, COLORREF(theme::bgr(t().bg)));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().bg)));
                     Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize))
                 }
                 WM_CLOSE => {

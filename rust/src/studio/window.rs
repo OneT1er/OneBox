@@ -4,6 +4,7 @@ use super::{
     eq::Equalizer,
     wasapi,
 };
+use crate::theme::t;
 use crate::{
     desktop::{self, Popup},
     drawing::{Align::*, Canvas, Font::*, Rect, rect},
@@ -24,14 +25,6 @@ use windows::{
     },
     core::{Result, w},
 };
-const BG: u32 = 0x17151f;
-const CARD: u32 = 0x211e2c;
-const RAISED: u32 = 0x322e44;
-const TEXT: u32 = 0xf2f1fa;
-const MUTED: u32 = 0xa9a6c4;
-const PRIMARY: u32 = 0x8e8cd8;
-const BLUE: u32 = 0x75b7ef;
-const MINT: u32 = 0x70d9c4;
 const PRESETS: [&str; 5] = ["Quiet", "Standard", "Noisy", "Live", "Custom"];
 const MODES: [&str; 4] = ["Off", "Eco", "Balanced", "Quality"];
 const POINTS: [&str; 5] = ["原始输入", "降噪后", "增益后", "EQ 后", "最终输出"];
@@ -176,38 +169,38 @@ impl Window {
         let x = r.left + if r.left < 320. { 58. } else { 74. };
         let w = r.right - x - 46.;
         let end = x + w * (value / max).clamp(0., 1.);
-        c.text(label, r, Label, Left, MUTED);
-        c.fill(rect(x, y - 2., w, 4.), 2., BG);
+        c.text(label, r, Label, Left, t().soft);
+        c.fill(rect(x, y - 2., w, 4.), 2., t().bg);
         if end > x {
-            c.fill(rect(x, y - 2., end - x, 4.), 2., PRIMARY);
+            c.fill(rect(x, y - 2., end - x, 4.), 2., t().primary);
         }
-        c.fill(rect(end - 5., y - 5., 10., 10.), 5., 0xaaa9ff);
-        c.text(&format!("{:.0}", value * 100.), r, Heading, Right, TEXT);
+        c.fill(rect(end - 5., y - 5., 10., 10.), 5., t().accent_text);
+        c.text(&format!("{:.0}", value * 100.), r, Heading, Right, t().text);
         self.hit(
             rect(x - 6., r.top, w + 12., 26.),
             Action::Slider(kind, x, w, max),
         );
     }
     fn combo(&mut self, c: &Canvas, r: Rect, label: &str, kind: Choice) {
-        c.fill(r, 6., RAISED);
+        c.fill(r, 6., t().hover);
         c.text(
             label,
             rect(r.left + 9., r.top, r.right - r.left - 32., r.bottom - r.top),
             Label,
             Left,
-            TEXT,
+            t().text,
         );
         c.symbol(
             "ChevronDown",
             rect(r.right - 20., r.top + 9., 12., 12.),
-            MUTED,
+            t().soft,
         );
         self.hit(r, Action::Choose(kind));
     }
     fn left(&mut self, c: &Canvas, f: Frame, ctrl: &Controller) {
         let s = &ctrl.config;
         let m = &ctrl.meters;
-        c.fill(rect(14., 50., 300., 278.), 10., CARD);
+        c.fill(rect(14., 50., 300., 278.), 10., t().card);
         self.button(
             c,
             f,
@@ -221,16 +214,16 @@ impl Window {
             Action::Toggle(Button::Share),
         );
         for (i, (caption, level, color)) in [
-            ("人声", m.input, PRIMARY),
-            ("BGM", m.music, BLUE),
-            ("输出", m.output, MINT),
+            ("人声", m.input, t().primary),
+            ("BGM", m.music, t().info),
+            ("输出", m.output, t().series[1]),
         ]
         .into_iter()
         .enumerate()
         {
             let y = 116. + i as f32 * 25.;
-            c.text(caption, rect(28., y, 48., 22.), Label, Left, MUTED);
-            c.fill(rect(72., y + 8., 163., 6.), 3., BG);
+            c.text(caption, rect(28., y, 48., 22.), Label, Left, t().soft);
+            c.fill(rect(72., y + 8., 163., 6.), 3., t().bg);
             let width = (1. + level.max(1e-4).log10() / 3.).clamp(0., 1.) * 163.;
             if width > 0. {
                 c.fill(rect(72., y + 8., width, 6.), 3., color);
@@ -240,15 +233,15 @@ impl Window {
             } else {
                 format!("{:.1} dB", 20. * level.log10())
             };
-            c.text(&db, rect(237., y, 63., 22.), Small, Right, MUTED);
+            c.text(&db, rect(237., y, 63., 22.), Small, Right, t().soft);
         }
-        c.fill(rect(28., 197., 272., 49.), 8., BG);
+        c.fill(rect(28., 197., 272., 49.), 8., t().bg);
         for (i, v) in m.spectrum.iter().enumerate() {
             let h = 2. + v * 37.;
             c.fill(
                 rect(36. + i as f32 * 8.1, 240. - h, 5., h),
                 2.,
-                if i < 16 { PRIMARY } else { MINT },
+                if i < 16 { t().primary } else { t().series[1] },
             );
         }
         c.text(
@@ -257,9 +250,9 @@ impl Window {
             Paragraph,
             Left,
             if ctrl.wanted && !ctrl.running {
-                0xffac76
+                t().warn
             } else {
-                MUTED
+                t().soft
             },
         );
         c.text(
@@ -271,10 +264,10 @@ impl Window {
             rect(28., 296., 272., 20.),
             Small,
             Left,
-            if m.slow { 0xffac76 } else { MUTED },
+            if m.slow { t().warn } else { t().soft },
         );
-        c.fill(rect(14., 340., 300., 286.), 10., CARD);
-        c.text("音效板", rect(28., 352., 70., 26.), Heading, Left, TEXT);
+        c.fill(rect(14., 340., 300., 286.), 10., t().card);
+        c.text("音效板", rect(28., 352., 70., 26.), Heading, Left, t().text);
         self.button(c, f, rect(96., 352., 52., 26.), "添加", false, Action::Add);
         self.button(
             c,
@@ -290,14 +283,14 @@ impl Window {
                 rect(28., 444., 272., 24.),
                 Heading,
                 Center,
-                TEXT,
+                t().text,
             );
             c.text(
                 "点击添加，选择本地音频文件",
                 rect(28., 471., 272., 22.),
                 Label,
                 Center,
-                MUTED,
+                t().soft,
             );
         }
         self.pad = self.pad.min(s.sound_effects.len().saturating_sub(5));
@@ -305,20 +298,20 @@ impl Window {
             let y = 387. + (idx - self.pad) as f32 * 37.;
             let playing = m.playing.as_ref() == Some(&effect.id);
             let r = rect(28., y, 234., 31.);
-            c.fill(r, 6., if playing { 0x474365 } else { RAISED });
+            c.fill(r, 6., if playing { t().active } else { t().hover });
             c.text(
                 name(&effect.path),
                 rect(36., y, 124., 31.),
                 Label,
                 Left,
-                TEXT,
+                t().text,
             );
             c.text(
                 &desktop::shortcut_name(effect.hotkey),
                 rect(159., y, 95., 31.),
                 Small,
                 Right,
-                MUTED,
+                t().soft,
             );
             self.hit(r, Action::Play(idx));
             self.button(
@@ -340,16 +333,22 @@ impl Window {
     fn right(&mut self, c: &Canvas, f: Frame, s: &Config) {
         let y = 50. - self.top;
         let step = |top, h, idx: &str, label: &str| {
-            c.fill(rect(326., top, 520., h), 10., CARD);
-            c.fill(rect(340., top + 12., 20., 20.), 10., 0x3a3650);
+            c.fill(rect(326., top, 520., h), 10., t().card);
+            c.fill(rect(340., top + 12., 20., 20.), 10., t().selected);
             c.text(
                 idx,
                 rect(340., top + 12., 20., 20.),
                 Heading,
                 Center,
-                0xbbb8ff,
+                t().accent_text,
             );
-            c.text(label, rect(368., top + 9., 180., 26.), Heading, Left, TEXT);
+            c.text(
+                label,
+                rect(368., top + 9., 180., 26.),
+                Heading,
+                Left,
+                t().text,
+            );
         };
         step(y, 137., "1", "连接设备");
         let cable = self.devices.outputs.iter().any(wasapi::Endpoint::output);
@@ -362,13 +361,13 @@ impl Window {
             rect(624., y + 9., 208., 26.),
             Small,
             Right,
-            if cable { MINT } else { 0xffac76 },
+            if cable { t().series[1] } else { t().warn },
         );
         for (x, label, kind, id) in [
             (340., "你的麦克风", Choice::Input, &s.input_id),
             (592., "分享给朋友 · 虚拟输出", Choice::Output, &s.output_id),
         ] {
-            c.text(label, rect(x, y + 41., 240., 20.), Small, Left, MUTED);
+            c.text(label, rect(x, y + 41., 240., 20.), Small, Left, t().soft);
             let selected = self.devices.endpoint(kind, id).to_owned();
             self.combo(c, rect(x, y + 64., 240., 31.), &selected, kind);
         }
@@ -377,7 +376,7 @@ impl Window {
             rect(340., y + 103., 365., 25.),
             Small,
             Left,
-            MUTED,
+            t().soft,
         );
         self.button(
             c,
@@ -402,7 +401,7 @@ impl Window {
             rect(432., y + 9., 274., 26.),
             Small,
             Center,
-            MUTED,
+            t().soft,
         );
         for (row, choices) in [
             &["安静", "标准", "嘈杂", "直播", "自定义"][..],
@@ -417,7 +416,7 @@ impl Window {
                 rect(340., top, 66., 28.),
                 Label,
                 Left,
-                MUTED,
+                t().soft,
             );
             let step = 422. / choices.len() as f32;
             for (i, label) in choices.iter().enumerate() {
@@ -465,8 +464,14 @@ impl Window {
         {
             let x = 340. + i as f32 * 166.;
             let r = rect(x, y + 180., 160., 31.);
-            c.fill(r, 6., RAISED);
-            c.text(label, rect(x + 10., y + 180., 110., 31.), Label, Left, TEXT);
+            c.fill(r, 6., t().hover);
+            c.text(
+                label,
+                rect(x + 10., y + 180., 110., 31.),
+                Label,
+                Left,
+                t().text,
+            );
             switch(c, x + 119., y + 188., checked);
             self.hit(r, action);
         }
@@ -479,7 +484,7 @@ impl Window {
             rect(340., y + 37., 492., 20.),
             Small,
             Left,
-            MUTED,
+            t().soft,
         );
         self.combo(
             c,
@@ -499,8 +504,14 @@ impl Window {
         );
         let y = y + 157.;
         let r = rect(326., y, 520., if self.expanded { 239. } else { 44. });
-        c.fill(r, 10., CARD);
-        c.text("监听与炸麦", rect(340., y, 150., 44.), Heading, Left, TEXT);
+        c.fill(r, 10., t().card);
+        c.text(
+            "监听与炸麦",
+            rect(340., y, 150., 44.),
+            Heading,
+            Left,
+            t().text,
+        );
         c.text(
             &format!(
                 "监听{} · 炸麦{}",
@@ -510,7 +521,7 @@ impl Window {
             rect(610., y, 191., 44.),
             Small,
             Right,
-            MUTED,
+            t().soft,
         );
         c.symbol(
             if self.expanded {
@@ -519,7 +530,7 @@ impl Window {
                 "ChevronDown"
             },
             rect(814., y + 15., 14., 14.),
-            MUTED,
+            t().soft,
         );
         self.hit(rect(326., y, 520., 44.), Action::Effects);
         if self.expanded {
@@ -528,7 +539,7 @@ impl Window {
                 rect(340., y + 38., 492., 23.),
                 Small,
                 Left,
-                MUTED,
+                t().soft,
             );
             let local = self
                 .devices
@@ -574,7 +585,7 @@ impl Window {
                 rect(340., y + 195., 490., 25.),
                 Small,
                 Left,
-                MUTED,
+                t().soft,
             );
         }
     }
@@ -769,12 +780,12 @@ fn switch(c: &Canvas, x: f32, y: f32, active: bool) {
     c.fill(
         rect(x, y, 31., 16.),
         8.,
-        if active { PRIMARY } else { 0x4c485f },
+        if active { t().primary } else { t().switch_off },
     );
     c.fill(
         rect(x + if active { 17. } else { 2. }, y + 2., 12., 12.),
         6.,
-        TEXT,
+        t().text,
     );
 }
 impl Content for Window {
@@ -783,11 +794,15 @@ impl Content for Window {
         f.header(c, "OneMic", "OneMic");
         let shared = self.shared.clone();
         let ctrl = shared.borrow();
-        c.fill(rect(113., 9., 77., 22.), 11., RAISED);
+        c.fill(rect(113., 9., 77., 22.), 11., t().hover);
         c.fill(
             rect(122., 17., 6., 6.),
             3.,
-            if ctrl.running { MINT } else { MUTED },
+            if ctrl.running {
+                t().series[1]
+            } else {
+                t().soft
+            },
         );
         c.text(
             if ctrl.running {
@@ -800,7 +815,7 @@ impl Content for Window {
             rect(130., 9., 57., 22.),
             Small,
             Center,
-            TEXT,
+            t().text,
         );
         for (x, label, action) in [
             (582., "均衡器", Action::Equalizer),
@@ -820,7 +835,7 @@ impl Content for Window {
         c.fill(
             rect(849., 50. + self.top / total * 576., 3., 576. * 576. / total),
             1.5,
-            0x49445f,
+            t().outline,
         );
     }
     fn click(&mut self, f: Frame) -> Result<()> {
