@@ -281,7 +281,7 @@ pub fn field(c: &Canvas, r: Rect, value: &str, placeholder: &str, hover: bool) {
 
 pub fn tone(tone: Tone) -> (u32, u32) {
     match tone {
-        Tone::Neutral => (t().soft, t().raised),
+        Tone::Neutral => (t().soft, t().hover),
         Tone::Warn => (t().warn, t().warn_surface),
         Tone::Danger => (t().danger, t().danger_surface),
         Tone::Success => (t().success, t().success_surface),
