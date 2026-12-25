@@ -2,9 +2,9 @@ use crate::{
     audio, clipboard,
     desktop::*,
     drawing::Canvas,
-    machine,
+    machine, modules,
     panel::{self, Panel},
-    prefs, screenshot, service, translate,
+    prefs, screenshot, service, theme, translate,
     view::{self, Action, Hit, View},
 };
 use std::{
@@ -78,10 +78,27 @@ enum Command {
     Plan(GUID),
     Device(String),
     Refresh,
+    Themes,
+    Theme(&'static str),
+    /// Save this card order.
+    Arrange(String),
+    /// Turn one module off on the floating window.
+    HideModule(&'static str),
 }
 enum Drag {
     Window(i32, i32),
     Volume,
+}
+
+const MODULE_TAB: usize = 1;
+
+/// Position of the saved theme in `theme::CHOICES`.
+fn theme_choice() -> usize {
+    let saved = prefs::get(theme::PREF);
+    theme::CHOICES
+        .iter()
+        .position(|(value, _, _)| Some(*value) == saved.as_deref())
+        .unwrap_or(0)
 }
 
 pub struct App {
@@ -532,7 +549,9 @@ impl App {
         if changed("App.FontFamily") {
             self.canvas = None;
         }
-        if changed(crate::theme::PREF) && crate::theme::reload() {
+        if changed(theme::PREF) {
+            // The settings window may have activated the theme already.
+            theme::reload();
             crate::windows_ui::redraw_all();
         }
         self.sync_drop_target();
@@ -877,7 +896,33 @@ impl App {
         }
     }
 
-    fn menu(&mut self, source: Action) -> Result<()> {
+    /// Entries for the card under the pointer: its place, visibility and settings.
+    fn card_items(
+        &self,
+        menu: &mut Popup<Command>,
+        card: &'static str,
+        source: Action,
+    ) -> Result<()> {
+        for (label, up) in [("上移", true), ("下移", false)] {
+            if let Some(order) = self.view.moved(card, up) {
+                let order = modules::format_order(&order);
+                menu.item(label, false, Command::Arrange(order))?;
+            }
+        }
+        // The shortcut row has no switch of its own, only its shortcuts do.
+        let module = match source {
+            _ if card != modules::TOOLS => Some(card),
+            Action::Translate => Some("Translate"),
+            Action::Clipboard => Some("Clipboard"),
+            Action::Gallery => Some("Gallery"),
+            _ => None,
+        };
+        if let Some(id) = module {
+            menu.item("隐藏此板块", false, Command::HideModule(id))?;
+        }
+        menu.item("板块设置…", false, Command::Settings(MODULE_TAB))
+    }
+    fn menu(&mut self, source: Action, card: Option<&'static str>) -> Result<()> {
         let mut menu = Popup::new()?;
         match source {
             Action::Device(i) => {
@@ -941,7 +986,9 @@ impl App {
                 menu.item("声音设置", false, Command::SoundOptions)?;
                 menu.item("刷新设备", false, Command::Refresh)?;
             }
-            Action::Monitor => return self.command(Command::Settings(6)),
+            Action::Monitor | Action::MoreMetrics => {
+                menu.item("监控设置…", false, Command::Settings(6))?;
+            }
             Action::Clean => {
                 let flags = machine::saved_flags();
                 for (i, &(_, name, flag)) in machine::CLEAN_AREAS.iter().enumerate() {
@@ -950,6 +997,10 @@ impl App {
             }
             _ => {
                 menu.header = true;
+                if let Some(card) = card {
+                    self.card_items(&mut menu, card, source)?;
+                    menu.separator()?;
+                }
                 menu.item("显示窗口", false, Command::Show)?;
                 menu.item("开机自启", prefs::starts(), Command::Startup)?;
                 menu.item(
@@ -987,12 +1038,17 @@ impl App {
                     menu.item("清理内存", false, Command::Clean)?;
                     menu.item("选择清理项目…", false, Command::Options)?;
                 }
+                menu.item("主题…", false, Command::Themes)?;
                 menu.item("设置…", false, Command::Settings(0))?;
                 menu.item("检查更新…", false, Command::CheckUpdate)?;
                 menu.item("刷新状态", false, Command::Refresh)?;
                 menu.separator()?;
                 menu.item("退出 OneBox", false, Command::Exit)?;
             }
+        }
+        if let Some(card) = card.filter(|_| !menu.header) {
+            menu.separator()?;
+            self.card_items(&mut menu, card, source)?;
         }
         if let Some(command) = menu.pick(self.hwnd) {
             self.command(command)?;
@@ -1136,7 +1192,7 @@ impl App {
                 prefs::set("AutoExpandAfterManual", self.panel.expand_manual as u8)?;
             }
             Command::Clean => self.clean(false),
-            Command::Options => self.menu(Action::Clean)?,
+            Command::Options => self.menu(Action::Clean, None)?,
             Command::CleanOption(i) => {
                 let (key, _, flag) = machine::CLEAN_AREAS[i];
                 let enable = !prefs::enabled(key, flag & machine::DISRUPTIVE == 0);
@@ -1160,6 +1216,36 @@ impl App {
             Command::Refresh => {
                 self.refresh_slow();
                 self.refresh_readings();
+            }
+            Command::Themes => {
+                let mut menu = Popup::new()?;
+                let current = theme_choice();
+                for (i, (value, name, detail)) in theme::CHOICES.into_iter().enumerate() {
+                    menu.item(
+                        &format!("{name} · {detail}"),
+                        i == current,
+                        Command::Theme(value),
+                    )?;
+                }
+                if let Some(choice) = menu.pick(self.hwnd) {
+                    self.command(choice)?;
+                }
+            }
+            Command::Theme(value) => {
+                prefs::set(theme::PREF, value)?;
+                theme::reload();
+                crate::windows_ui::redraw_all();
+            }
+            Command::Arrange(order) => {
+                prefs::set(modules::ORDER_PREF, order)?;
+                self.apply_settings(&[modules::ORDER_PREF.into()])?;
+            }
+            Command::HideModule(id) => {
+                let key = modules::pref(id);
+                prefs::set(&key, 0)?;
+                self.apply_settings(&[key])?;
+                let name = modules::find(id).map_or(id, |m| m.name);
+                self.note(format!("已隐藏「{name}」，可在板块设置中恢复"));
             }
         }
         Ok(())
@@ -1287,7 +1373,7 @@ impl App {
                 }
                 self.volume(view::volume_at(x))?;
             }
-            _ => self.menu(action)?,
+            _ => self.menu(action, None)?,
         }
         Ok(())
     }
@@ -1370,7 +1456,7 @@ impl App {
             }
             // Windows broadcasts this when the light or dark app mode changes.
             WM_SETTINGCHANGE => {
-                if crate::theme::reload() {
+                if theme::reload() {
                     crate::windows_ui::redraw_all();
                     self.position(false)?;
                 }
@@ -1412,19 +1498,19 @@ impl App {
                     self.panel.leave(Instant::now());
                 }
             }
-            WM_RBUTTONUP => match view::hit(&self.hits, x, y) {
-                Some(Action::Translate) => self.menu(Action::Translate)?,
-                Some(Action::Plan(_) | Action::Power) => self.menu(Action::Power)?,
-                Some(a @ (Action::Device(_) | Action::Output)) => self.menu(a)?,
-                Some(Action::Monitor | Action::MoreMetrics) => self.menu(Action::Monitor)?,
-                Some(Action::Slot(i)) => {
-                    if let Some(launcher) = &mut self.view.launcher {
-                        launcher.menu(self.hwnd, i)?;
+            WM_RBUTTONUP => {
+                let card = self.view.card_at(&self.panel, x, y);
+                match view::hit(&self.hits, x, y) {
+                    Some(Action::Slot(i)) => {
+                        if let Some(launcher) = &mut self.view.launcher {
+                            launcher.menu(self.hwnd, i)?;
+                        }
                     }
+                    Some(Action::Plan(_)) => self.menu(Action::Power, card)?,
+                    Some(action) => self.menu(action, card)?,
+                    None => self.menu(Action::Settings, card)?,
                 }
-                Some(Action::Clean) => self.menu(Action::Clean)?,
-                _ => self.menu(Action::Settings)?,
-            },
+            }
             WM_DROPFILES => {
                 if let Some(launcher) = &mut self.view.launcher {
                     let rejected = launcher.drop_files(wp)?;

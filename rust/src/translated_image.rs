@@ -1,7 +1,8 @@
 use crate::theme::t;
 use crate::{
     clipboard,
-    drawing::{Align::*, Canvas, Font::*, rect},
+    drawing::{Align::*, Canvas, Font::*, Rect, rect},
+    ui,
     windows_ui::{self, Content, Frame},
 };
 use windows::{
@@ -11,6 +12,27 @@ use windows::{
 
 const LEFT: f32 = 526.;
 const ROW: f32 = 82.;
+/// Translated paragraphs visible at once.
+const SHOWN: usize = 5;
+// Buttons shared by painting and hit testing.
+fn close_box() -> Rect {
+    rect(752., 506., 72., 32.)
+}
+fn select_box() -> Rect {
+    rect(644., 506., 100., 32.)
+}
+fn image_box() -> Rect {
+    rect(LEFT, 506., 100., 32.)
+}
+fn copy_box() -> Rect {
+    rect(704., 44., 120., 32.)
+}
+fn all_box() -> Rect {
+    rect(LEFT, 44., 84., 32.)
+}
+fn row_box(i: usize) -> Rect {
+    rect(LEFT, 84. + i as f32 * ROW, 298., ROW - 8.)
+}
 struct Translation {
     raw: Option<Vec<u8>>,
     bitmap: Option<ID2D1Bitmap>,
@@ -33,7 +55,10 @@ impl Translation {
             .map(str::to_owned)
             .collect();
         let checked = vec![false; lines.len()];
-        let status = format!("识别 {} 段 · 百度翻译 · Ctrl+滚轮缩放图片", lines.len());
+        let status = format!(
+            "识别 {} 段 · 百度翻译 · Ctrl+滚轮缩放 · Esc 关闭",
+            lines.len()
+        );
         Self {
             raw,
             bitmap: None,
@@ -64,7 +89,7 @@ impl Content for Translation {
             self.top = self
                 .top
                 .saturating_add_signed(-dir.signum() as isize)
-                .min(self.lines.len().saturating_sub(5));
+                .min(self.lines.len().saturating_sub(SHOWN));
         } else {
             if ctrl {
                 self.zoom = (self.zoom * 1.1f32.powf(dir)).clamp(1., 8.);
@@ -79,19 +104,19 @@ impl Content for Translation {
         }
     }
     fn click(&mut self, f: Frame) -> Result<()> {
-        if f.over(754., 508., 72., 32.) {
+        if f.on(close_box()) {
             windows_ui::close(f.hwnd);
             return Ok(());
         }
-        if f.over(647., 508., 99., 32.) {
+        if f.on(select_box()) {
             self.select = !self.select;
             if !self.select {
                 self.checked.fill(false);
             }
-        } else if self.select && f.over(LEFT, 40., 100., 32.) {
+        } else if self.select && f.on(all_box()) {
             let all = self.checked.iter().all(|b| *b);
             self.checked.fill(!all);
-        } else if f.over(706., 40., 120., 32.) {
+        } else if f.on(copy_box()) {
             let picked = if self.select {
                 self.selected()
             } else {
@@ -106,8 +131,8 @@ impl Content for Translation {
                 }
                 .into();
             }
-        } else if f.over(LEFT, 80., 300., ROW * 5.) {
-            let line = self.top + ((f.y - 80.) / ROW) as usize;
+        } else if let Some(i) = (0..SHOWN).find(|i| f.on(row_box(*i))) {
+            let line = self.top + i;
             if let Some(text) = self.lines.get(line) {
                 if self.select {
                     self.checked[line] = !self.checked[line];
@@ -116,7 +141,7 @@ impl Content for Translation {
                     self.status = format!("已复制第 {} 段译文", line + 1);
                 }
             }
-        } else if f.over(537., 508., 100., 32.)
+        } else if f.on(image_box())
             && let Some(png) = &self.raw
         {
             clipboard::write_png(f.hwnd, png)?;
@@ -126,7 +151,32 @@ impl Content for Translation {
     }
     fn draw(&mut self, c: &Canvas, f: Frame) {
         f.header(c, "Translate", "图片翻译");
-        c.fill(rect(12., 40., 502., 450.), 10., t().well);
+        self.draw_picture(c);
+        self.draw_toolbar(c, f);
+        self.draw_lines(c, f);
+        c.text(
+            &self.status,
+            rect(16., 506., 496., 32.),
+            Hint,
+            Left,
+            t().soft,
+        );
+        if self.bitmap.is_some() {
+            f.button(c, image_box(), "复制图片", false);
+        }
+        let label = if self.select {
+            "取消选择"
+        } else {
+            "选择复制"
+        };
+        f.button(c, select_box(), label, false);
+        f.button(c, close_box(), "关闭", false);
+    }
+}
+impl Translation {
+    fn draw_picture(&mut self, c: &Canvas) {
+        let r = rect(16., 44., 496., 450.);
+        ui::outlined(c, r, t().card_radius, t().well, t().border);
         if !self.tried {
             self.tried = true;
             self.bitmap = self
@@ -134,103 +184,67 @@ impl Content for Translation {
                 .as_ref()
                 .and_then(|bytes| c.bitmap(bytes, 4096).ok());
         }
+        let area = ui::inset(r, 8.);
         if let Some(image) = &self.bitmap {
-            c.picture(image, rect(20., 48., 486., 434.), self.zoom, self.pan);
-            f.button(c, rect(537., 508., 100., 32.), "复制图片", false);
+            c.picture(image, area, self.zoom, self.pan);
         } else {
-            c.text(
-                "没有可显示的贴合图",
-                rect(20., 48., 486., 434.),
-                Label,
-                Center,
-                t().soft,
-            );
+            c.text("没有可显示的贴合图", area, Label, Center, t().soft);
         }
-        let top_label = if self.select {
-            "全选".to_owned()
-        } else {
-            format!("译文 · {} 段", self.lines.len())
-        };
-        c.text(
-            &top_label,
-            rect(LEFT, 40., 170., 32.),
-            Heading,
-            Left,
-            t().text,
-        );
+    }
+    fn draw_toolbar(&self, c: &Canvas, f: Frame) {
+        let count = self.checked.iter().filter(|v| **v).count();
         let copy = if self.select {
-            format!("复制 {} 段", self.checked.iter().filter(|v| **v).count())
+            let all = !self.checked.is_empty() && count == self.checked.len();
+            let label = if all { "全不选" } else { "全选" };
+            f.button(c, all_box(), label, false);
+            format!("复制 {count} 段")
         } else {
+            let title = format!("译文 · {} 段", self.lines.len());
+            let r = rect(LEFT, 44., 170., 32.);
+            c.text(&title, r, Heading, Left, t().text);
             "复制全部译文".into()
         };
-        f.button(c, rect(706., 40., 120., 32.), &copy, true);
-        for (index, line) in self.lines.iter().enumerate().skip(self.top).take(5) {
-            let y = 80. + (index - self.top) as f32 * ROW;
-            let active = self.checked[index];
-            c.fill(
-                rect(LEFT, y, 300., ROW - 6.),
-                8.,
-                if active {
-                    t().active
-                } else if f.over(LEFT, y, 300., ROW - 6.) {
-                    t().hover
-                } else {
-                    t().card
-                },
-            );
-            c.fill(rect(LEFT + 9., y + 9., 19., 19.), 9.5, t().selected);
-            c.text(
-                &(index + 1).to_string(),
-                rect(LEFT + 9., y + 9., 19., 19.),
-                Small,
-                Center,
-                t().text,
-            );
-            c.text(
-                line,
-                rect(LEFT + 36., y + 8., 231., 60.),
-                Paragraph,
-                Left,
-                t().text,
-            );
-            c.symbol(
-                if active {
-                    "Success"
-                } else if self.select {
-                    "DefaultMetric"
-                } else {
-                    "Clipboard"
-                },
-                rect(LEFT + 276., y + 12., 13., 13.),
-                t().soft,
-            );
+        f.button(c, copy_box(), &copy, true);
+    }
+    fn draw_lines(&self, c: &Canvas, f: Frame) {
+        if self.lines.is_empty() {
+            let r = rect(LEFT, 84., 298., SHOWN as f32 * ROW - 8.);
+            c.text("图片里没有识别到文字", r, Label, Center, t().soft);
         }
-        if self.lines.len() > 5 {
-            let step = 410. / self.lines.len() as f32;
-            c.fill(
-                rect(828., 80. + step * self.top as f32, 3., 5. * step),
-                1.5,
-                t().disabled,
-            );
-        }
-        c.text(
-            &self.status,
-            rect(12., 508., 510., 32.),
-            Small,
-            Left,
-            t().soft,
-        );
-        f.button(
-            c,
-            rect(647., 508., 99., 32.),
-            if self.select {
-                "取消选择"
+        for (index, line) in self.lines.iter().enumerate().skip(self.top).take(SHOWN) {
+            let r = row_box(index - self.top);
+            let picked = self.checked[index];
+            let edge = if picked {
+                t().primary
+            } else if t().dark {
+                t().card
             } else {
-                "选择复制"
-            },
-            false,
+                t().border
+            };
+            let ground = if f.on(r) { t().hover } else { t().card };
+            ui::outlined(c, r, t().control_radius + 2., ground, edge);
+            let (x, y) = (r.left + 10., r.top);
+            if self.select {
+                ui::checkbox(c, x + 1., y + 19., picked);
+            } else {
+                let badge = rect(x, y + 9., 20., 20.);
+                c.fill(badge, 10., t().active);
+                let number = (index + 1).to_string();
+                c.text(&number, badge, Small, Center, t().accent_text);
+                if f.on(r) {
+                    let r = rect(r.right - 24., y + 12., 13., 13.);
+                    c.symbol("Clipboard", r, t().soft);
+                }
+            }
+            let text = rect(x + 28., y + 7., 230., 60.);
+            c.text(line, text, Paragraph, Left, t().text);
+        }
+        ui::scrollbar(
+            c,
+            rect(828., 84., 4., SHOWN as f32 * ROW - 8.),
+            self.top as f32 * ROW,
+            self.lines.len() as f32 * ROW - 8.,
         );
-        f.button(c, rect(754., 508., 72., 32.), "关闭", false);
     }
 }
 pub fn preview(dir: &std::path::Path) -> Result<()> {

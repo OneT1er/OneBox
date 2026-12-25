@@ -4,9 +4,10 @@ use crate::theme::{self, t};
 use crate::{
     clipboard,
     desktop::{self, Popup},
-    drawing::{Align::*, Canvas, Font::*, rect},
+    drawing::{Align::*, Canvas, Font::*, Rect, rect},
     prefs,
     translate::{Client, Outcome, Source},
+    ui,
     windows_ui::{self, Frame},
 };
 use std::{
@@ -23,6 +24,7 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         UI::{
+            Controls::WM_MOUSELEAVE,
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, SetWindowSubclass},
@@ -47,6 +49,45 @@ const LANGS: [(&str, &str); 10] = [
 ];
 const FROM: &str = "Translate.From";
 const TO: &str = "Translate.To";
+/// Everything clickable below the title bar, laid out for one window size.
+/// Painting and hit testing read the same rectangles.
+struct Layout {
+    settings: Rect,
+    from: Rect,
+    swap: Rect,
+    to: Rect,
+    source: Rect,
+    result: Rect,
+    clear: Rect,
+    run: Rect,
+    copy: Rect,
+}
+impl Layout {
+    fn new(w: f32, h: f32) -> Self {
+        let half = (w - 44.) * 0.5;
+        let (right, foot) = (28. + half, h - 80.);
+        Self {
+            settings: rect(w - 68., 4., 32., 32.),
+            from: rect(16., 44., 130., 32.),
+            swap: rect(154., 44., 32., 32.),
+            to: rect(194., 44., 130., 32.),
+            source: rect(16., 88., half, h - 124.),
+            result: rect(right, 88., half, h - 124.),
+            clear: rect(16. + half - 172., foot + 6., 32., 32.),
+            run: rect(16. + half - 132., foot + 6., 120., 32.),
+            copy: rect(right + half - 104., foot + 6., 92., 32.),
+        }
+    }
+    /// The native edit control inside a pane, above its footer row.
+    fn edit(pane: Rect) -> Rect {
+        rect(
+            pane.left + 12.,
+            pane.top + 12.,
+            (ui::width(pane) - 24.).max(60.),
+            (ui::height(pane) - 68.).max(40.),
+        )
+    }
+}
 thread_local! {static WINDOW:Cell<HWND>=Cell::new(HWND::default());}
 
 fn get(hwnd: HWND) -> String {
@@ -158,6 +199,9 @@ struct Editor {
     from: usize,
     to: usize,
     status: String,
+    failed: bool,
+    /// The theme the edit controls were last painted with.
+    theme: &'static str,
     working: Option<Inflight>,
 }
 impl Drop for Editor {
@@ -187,7 +231,7 @@ impl Editor {
             self.frame.hwnd = hwnd;
             self.frame.width = r.right as f32 / scale;
             self.frame.height = r.bottom as f32 / scale;
-            let mid = self.frame.width * 0.5;
+            let panes = Layout::new(self.frame.width, self.frame.height);
             let font = if self.scale == scale {
                 self.font
             } else {
@@ -208,7 +252,7 @@ impl Editor {
                     w!("Microsoft YaHei UI"),
                 )
             };
-            for (control, x) in [(self.src, 26.), (self.dst, mid + 18.)] {
+            for (control, pane) in [(self.src, panes.source), (self.dst, panes.result)] {
                 if control.is_invalid() {
                     continue;
                 }
@@ -218,12 +262,13 @@ impl Editor {
                     Some(WPARAM(font.0 as usize)),
                     Some(LPARAM(0)),
                 );
+                let r = Layout::edit(pane);
                 MoveWindow(
                     control,
-                    px(x),
-                    px(96.),
-                    px((mid - 44.).max(60.)),
-                    px((self.frame.height - 178.).max(40.)),
+                    px(r.left),
+                    px(r.top),
+                    px(ui::width(r)),
+                    px(ui::height(r)),
                     true,
                 )?;
             }
@@ -238,55 +283,89 @@ impl Editor {
     }
     fn draw(&self, c: &Canvas, count: i32) {
         let f = self.frame;
+        let at = Layout::new(f.width, f.height);
+        // This window is opaque: paint the corners outside the rounded ground.
+        c.fill(rect(0., 0., f.width, f.height), 0., t().border);
         f.header(c, "Translate", "翻译");
-        let (w, h) = (f.width, f.height);
-        let mid = w / 2.;
-        c.symbol("Settings", rect(w - 60., 12., 16., 16.), t().soft);
-        for (x, id) in [(12., self.from), (190., self.to)] {
-            c.fill(rect(x, 40., 130., 32.), 6., t().raised);
-            c.text(
-                LANGS[id].1,
-                rect(x + 10., 40., 96., 32.),
-                Label,
-                Left,
-                t().text,
-            );
-            c.symbol("ChevronDown", rect(x + 106., 50., 12., 12.), t().soft);
-        }
-        f.button(c, rect(150., 40., 32., 32.), "⇄", false);
-        for (x, bg) in [(12., t().card), (mid + 4., t().well)] {
-            c.fill(rect(x, 82., mid - 16., h - 118.), 10., bg);
-            c.line((x + 12., h - 80.), (x + mid - 28., h - 80.), 1., t().border);
-        }
+        ui::icon_button(c, at.settings, "Settings", t().soft, f.on(at.settings));
+        self.draw_languages(c, &at);
+        self.draw_source(c, &at, count);
+        self.draw_result(c, &at);
         c.text(
-            &format!("{count} 字"),
-            rect(26., h - 80., (mid - 194.).max(28.), 44.),
-            Small,
-            Left,
-            t().soft,
-        );
-        c.symbol("Close", rect(mid - 164., h - 65., 14., 14.), t().soft);
-        f.button(
-            c,
-            rect(mid - 136., h - 74., 124., 32.),
-            "翻译   Ctrl+Enter",
-            true,
-        );
-        c.text(
-            &self.status,
-            rect(mid + 18., h - 80., (mid - 145.).max(45.), 44.),
-            Small,
-            Left,
-            t().soft,
-        );
-        f.button(c, rect(w - 122., h - 74., 102., 32.), "复制译文", false);
-        c.text(
-            "由百度翻译提供 · Ctrl+Enter 触发翻译 · Ctrl+Shift+T 全局翻译剪贴板",
-            rect(12., h - 36., w - 24., 32.),
-            Small,
+            "由百度翻译提供 · Ctrl+Shift+T 翻译剪贴板 · Tab 切换 · Esc 关闭",
+            rect(16., f.height - 34., f.width - 32., 32.),
+            Hint,
             Center,
             t().faint,
         );
+    }
+    fn draw_languages(&self, c: &Canvas, at: &Layout) {
+        let f = self.frame;
+        for (r, id) in [(at.from, self.from), (at.to, self.to)] {
+            ui::field(c, r, LANGS[id].1, "", f.on(r));
+            c.symbol(
+                "ChevronDown",
+                rect(r.right - 24., r.top + 10., 12., 12.),
+                t().soft,
+            );
+        }
+        // Automatic detection has no language to swap into the target.
+        let (r, ready) = (at.swap, self.from != 0);
+        if ready && f.on(r) {
+            c.fill(r, t().control_radius, t().hover);
+        }
+        let tint = if ready { t().text } else { t().disabled };
+        c.text("⇄", r, Heading, Center, tint);
+    }
+    fn draw_source(&self, c: &Canvas, at: &Layout, count: i32) {
+        let (f, r) = (self.frame, at.source);
+        ui::card(c, r);
+        let foot = r.bottom - 44.;
+        // The clear button appears only once there is something to clear.
+        let end = if count > 0 {
+            at.clear.left
+        } else {
+            at.run.left
+        };
+        ui::divider(c, r.left + 12., foot, ui::width(r) - 24.);
+        c.text(
+            &if count == 0 {
+                "输入或粘贴原文".to_owned()
+            } else {
+                format!("{count} 字")
+            },
+            rect(r.left + 12., foot, (end - r.left - 16.).max(28.), 44.),
+            Small,
+            Left,
+            t().soft,
+        );
+        if count > 0 {
+            ui::icon_button(c, at.clear, "Close", t().soft, f.on(at.clear));
+        }
+        f.button(c, at.run, "翻译 Ctrl+Enter", true);
+    }
+    fn draw_result(&self, c: &Canvas, at: &Layout) {
+        let (f, r) = (self.frame, at.result);
+        ui::outlined(c, r, t().card_radius, t().well, t().border);
+        let foot = r.bottom - 44.;
+        ui::divider(c, r.left + 12., foot, ui::width(r) - 24.);
+        c.text(
+            if self.status.is_empty() {
+                "译文会显示在这里"
+            } else {
+                &self.status
+            },
+            rect(
+                r.left + 12.,
+                foot,
+                (at.copy.left - r.left - 20.).max(45.),
+                44.,
+            ),
+            Small,
+            Left,
+            if self.failed { t().danger } else { t().soft },
+        );
+        f.button(c, at.copy, "复制译文", false);
     }
     fn paint(&mut self, dc: HDC) -> Result<()> {
         if self.size.cx < 1 || self.size.cy < 1 {
@@ -300,10 +379,17 @@ impl Editor {
         self.draw(c, unsafe { GetWindowTextLengthW(self.src) });
         c.blit(dc)
     }
+    fn say(&mut self, status: &str) {
+        self.failed = false;
+        self.status = status.into();
+    }
     fn start(&mut self) -> Result<()> {
         let text = get(self.src);
         if text.trim().is_empty() {
-            self.status = "请先输入原文".into();
+            self.say("请先输入原文");
+            unsafe {
+                let _ = SetFocus(Some(self.src));
+            }
             return Ok(());
         }
         let Some(client) = Client::load(self.frame.hwnd)? else {
@@ -315,7 +401,7 @@ impl Editor {
             result,
             cancel: cancel.clone(),
         });
-        self.status = "翻译中…".into();
+        self.say("翻译中…");
         thread::spawn(move || {
             let _ =
                 tx.send(client.run_until(Source::Text(text), || cancel.load(Ordering::Relaxed)));
@@ -336,20 +422,20 @@ impl Editor {
             prefs::set(key, LANGS[index].0)?;
             *current = index;
             self.working = None;
-            self.status.clear();
+            self.say("");
         }
         Ok(())
     }
     fn click(&mut self) -> Result<()> {
         let f = self.frame;
-        let (w, h) = (f.width, f.height);
-        if f.over(w - 36., 4., 32., 32.) {
+        let at = Layout::new(f.width, f.height);
+        if f.over(f.width - 36., 4., 32., 32.) {
             windows_ui::close(f.hwnd);
-        } else if f.over(w - 68., 4., 32., 32.) {
+        } else if f.on(at.settings) {
             if crate::settings::translation(f.hwnd)? {
                 self.from = language(FROM);
                 self.to = language(TO);
-                self.status = "已保存设置".into();
+                self.say("已保存设置");
             }
         } else if f.y < 40. {
             unsafe {
@@ -360,36 +446,36 @@ impl Editor {
                     Some(LPARAM(0)),
                 );
             }
-        } else if f.over(12., 40., 130., 32.) {
+        } else if f.on(at.from) {
             self.pick(true)?;
-        } else if f.over(190., 40., 130., 32.) {
+        } else if f.on(at.to) {
             self.pick(false)?;
-        } else if f.over(150., 40., 32., 32.) && self.from != 0 {
+        } else if f.on(at.swap) && self.from != 0 {
             std::mem::swap(&mut self.from, &mut self.to);
             prefs::set(FROM, LANGS[self.from].0)?;
             prefs::set(TO, LANGS[self.to].0)?;
             self.working = None;
-            self.status.clear();
+            self.say("");
             let translated = get(self.dst);
             if !translated.is_empty() {
                 set(self.dst, &get(self.src))?;
                 set(self.src, &translated)?;
             }
-        } else if f.over(w / 2. - 136., h - 74., 124., 32.) {
+        } else if f.on(at.run) {
             self.start()?
-        } else if f.over(w / 2. - 174., h - 74., 32., 32.) {
+        } else if f.on(at.clear) {
             self.working = None;
-            self.status.clear();
+            self.say("");
             set(self.src, "")?;
             set(self.dst, "")?;
             unsafe {
                 let _ = SetFocus(Some(self.src));
             }
-        } else if f.over(w - 122., h - 74., 102., 32.) {
+        } else if f.on(at.copy) {
             let dst = get(self.dst);
             if !dst.is_empty() {
                 clipboard::write_text(f.hwnd, &dst)?;
-                self.status = "已复制".into();
+                self.say("已复制");
             }
         }
         Ok(())
@@ -407,6 +493,8 @@ impl Editor {
                     self.src = edit(hwnd, false)?;
                     self.dst = edit(hwnd, true)?;
                     self.update_size(hwnd)?;
+                    self.theme = t().id;
+                    (self.frame.x, self.frame.y) = (-1., -1.);
                     SetTimer(Some(hwnd), 1, 125, None);
                 }
                 WM_NCCALCSIZE | WM_ERASEBKGND => return Ok(Some(LRESULT(0))),
@@ -463,20 +551,42 @@ impl Editor {
                     result?;
                     return Ok(Some(LRESULT(0)));
                 }
-                WM_LBUTTONDOWN => {
+                WM_MOUSELEAVE => (self.frame.x, self.frame.y) = (-1., -1.),
+                WM_LBUTTONDOWN | WM_MOUSEMOVE => {
+                    if self.frame.x < 0. {
+                        // One WM_MOUSELEAVE, so hover states do not stick.
+                        let mut track = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            hwndTrack: hwnd,
+                            dwFlags: TME_LEAVE,
+                            ..Default::default()
+                        };
+                        let _ = TrackMouseEvent(&mut track);
+                    }
                     let p = windows_ui::coordinates(lp);
                     self.frame.x = p.x as f32 / self.scale;
                     self.frame.y = p.y as f32 / self.scale;
-                    self.click()?;
+                    if msg == WM_LBUTTONDOWN {
+                        self.click()?;
+                    }
                 }
                 WM_COMMAND if (wp.0 >> 16) as u32 == EN_CHANGE => {
                     if lp.0 == self.src.0 as isize {
                         self.working = None;
-                        self.status.clear();
+                        self.say("");
                     }
                 }
                 RUN => self.start()?,
                 WM_TIMER => {
+                    // The edit controls ask for their colors only when they
+                    // repaint, so a new theme has to invalidate them too.
+                    if self.theme != t().id {
+                        self.theme = t().id;
+                        for control in [self.src, self.dst] {
+                            let _ = InvalidateRect(Some(control), None, true);
+                        }
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                     let Some(result) = self.working.as_ref().and_then(|w| w.result.try_recv().ok())
                     else {
                         return Ok(Some(LRESULT(0)));
@@ -485,11 +595,12 @@ impl Editor {
                     match result {
                         Ok(out) => {
                             set(self.dst, &out.text)?;
-                            self.status = "翻译完成".into();
+                            self.say("翻译完成");
                         }
                         Err(e) => {
                             set(self.dst, &e)?;
-                            self.status = "翻译失败".into();
+                            self.say("翻译失败");
+                            self.failed = true;
                         }
                     }
                 }

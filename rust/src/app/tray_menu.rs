@@ -1,10 +1,11 @@
 //! The tray uses a single transparent window for the menu and its flyout.
 //! Keep the panel's native popup menus and their commands independent.
 use super::{App, Command, Event};
-use crate::theme::t;
 use crate::{
-    drawing::{Align::*, Canvas, Font::*, rect},
-    machine, prefs, windows_ui,
+    drawing::{Align::*, Canvas, Font::*, Rect, rect},
+    machine, prefs,
+    theme::{self, t},
+    ui, windows_ui,
 };
 use windows::{
     Win32::{
@@ -38,8 +39,11 @@ struct Menu {
     memory_hint: String,
     height: f32,
     hidden: Vec<String>,
+    /// Index of the saved theme.
+    theme: usize,
     current: Option<usize>,
     expanded: bool,
+    /// Highlighted flyout row.
     device: Option<usize>,
     first: usize,
 }
@@ -104,6 +108,7 @@ impl Menu {
         if mem_enabled {
             m.add("内存清理", "MemoryClean", None, Command::Clean);
         }
+        m.add("主题", "Dashboard", None, Command::Themes);
         m.add("设置…", "Settings", None, Command::Settings(0));
         m.add("检查更新…", "Refresh", None, Command::CheckUpdate);
         m.group();
@@ -115,12 +120,23 @@ impl Menu {
     fn capacity(&self) -> usize {
         ((self.height - 10.) / ROW) as usize
     }
+    /// Flyout rows of the current item, or `None` for a plain command.
+    fn children(&self) -> Option<Vec<&str>> {
+        match self.rows.get(self.current?)?.command {
+            Command::Hidden => Some(self.hidden.iter().map(String::as_str).collect()),
+            Command::Themes => Some(theme::CHOICES.iter().map(|c| c.1).collect()),
+            _ => None,
+        }
+    }
+    fn count(&self) -> usize {
+        self.children().map_or(0, |rows| rows.len())
+    }
     fn flyout(&self) -> Option<(f32, f32)> {
         let row = self.rows.get(self.current?)?;
-        if !self.expanded || !matches!(row.command, Command::Hidden) {
+        if !self.expanded || self.children().is_none() {
             return None;
         }
-        let height = 10. + self.hidden.len().clamp(1, self.capacity()) as f32 * ROW;
+        let height = 10. + self.count().clamp(1, self.capacity()) as f32 * ROW;
         Some(((row.top - 5.).min(self.height - height), height))
     }
     fn selected(&self) -> Option<Command> {
@@ -129,12 +145,15 @@ impl Menu {
                 .hidden
                 .get(self.device?)
                 .map(|name| Command::HideDevice(name.clone(), false)),
+            Command::Themes => theme::CHOICES
+                .get(self.device?)
+                .map(|(value, _, _)| Command::Theme(value)),
             action => Some(action.clone()),
         }
     }
     fn move_selection(&mut self, key: VIRTUAL_KEY) {
         let count = if self.expanded {
-            self.hidden.len()
+            self.count()
         } else {
             self.rows.len()
         };
@@ -162,14 +181,11 @@ impl Menu {
             self.current = Some(index);
         }
     }
-    fn open_devices(&mut self) {
-        if self
-            .current
-            .is_some_and(|i| matches!(self.rows[i].command, Command::Hidden))
-        {
+    fn open_flyout(&mut self) {
+        if self.children().is_some() {
             self.expanded = true;
             self.first = 0;
-            self.device = (!self.hidden.is_empty()).then_some(0);
+            self.device = (self.count() > 0).then_some(0);
         }
     }
     fn hover(&mut self, layout: &Layout, x: f32, y: f32) -> bool {
@@ -180,7 +196,7 @@ impl Menu {
         {
             if (top + 5. ..top + h - 5.).contains(&y) {
                 let i = self.first + ((y - top - 5.) / ROW) as usize;
-                self.device = (i < self.hidden.len()).then_some(i);
+                self.device = (i < self.count()).then_some(i);
             }
             return true;
         }
@@ -197,7 +213,7 @@ impl Menu {
             self.first = 0;
         }
         self.current = next;
-        self.expanded = next.is_some_and(|i| matches!(self.rows[i].command, Command::Hidden));
+        self.expanded = self.children().is_some();
         true
     }
 }
@@ -212,19 +228,12 @@ struct Layout {
 }
 impl Layout {
     fn at(menu: &Menu, cursor: POINT, work: RECT, dpi: f32) -> Self {
-        let width = if menu
-            .rows
+        let width = menu
+            .hidden
             .iter()
-            .any(|r| matches!(r.command, Command::Hidden))
-        {
-            menu.hidden
-                .iter()
-                .map(|s| crate::desktop::menu::text_width(s) + 54.)
-                .fold(200., f32::max)
-                .min(380.)
-        } else {
-            0.
-        };
+            .map(|s| crate::desktop::menu::text_width(s) + 54.)
+            .fold(200., f32::max)
+            .min(380.);
         let total = WIDTH + width;
         let scale = dpi
             .min((work.bottom - work.top) as f32 / menu.height)
@@ -254,32 +263,15 @@ impl Layout {
     }
 }
 
-fn surface(c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    c.fill(rect(x, y, w, h), r, t().border);
-    c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., t().bg);
+fn surface(c: &Canvas, r: Rect) {
+    ui::outlined(c, r, t().card_radius, t().card, t().outline);
 }
-fn switch(c: &Canvas, x: f32, y: f32, on: bool, hover: bool) {
-    c.fill(
-        rect(x, y - 8., 30., 16.),
-        8.,
-        if on { t().primary } else { t().cache },
-    );
-    if on {
-        c.fill(rect(x + 17., y - 5., 10., 10.), 5., t().bg);
-        c.line((x + 19.5, y), (x + 21.5, y + 2.), 1.3, t().primary);
-        c.line((x + 21.5, y + 2.), (x + 24.5, y - 2.), 1.3, t().primary);
-    } else {
-        c.fill(
-            rect(x + 1., y - 7., 28., 14.),
-            7.,
-            if hover { t().raised } else { t().bg },
-        );
-        c.fill(rect(x + 3., y - 5., 10., 10.), 5., t().soft);
-    }
+fn highlight(c: &Canvas, x: f32, y: f32, w: f32) {
+    c.fill(rect(x + 5., y, w - 10., ROW), t().control_radius, t().hover);
 }
 fn paint(c: &Canvas, m: &Menu, l: &Layout) {
     let x = l.main;
-    surface(c, x, 0., WIDTH, m.height, 12.);
+    surface(c, rect(x, 0., WIDTH, m.height));
     c.symbol("Brand", rect(x + 15., 14., 16., 16.), t().primary);
     c.text(
         "OneBox",
@@ -305,22 +297,22 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
         );
     }
     for top in &m.rules {
-        c.fill(rect(x + 11., *top, WIDTH - 22., 1.), 0., t().raised);
+        ui::divider(c, x + 11., *top + 0.5, WIDTH - 22.);
     }
     for (i, item) in m.rows.iter().enumerate() {
         let y = item.top;
-        let hover = Some(i) == m.current;
-        if hover {
-            c.fill(rect(x + 5., y, WIDTH - 10., ROW), 6., t().raised);
+        if Some(i) == m.current {
+            highlight(c, x, y, WIDTH);
         }
         let (tint, hint) = match item.command {
             Command::Show => (t().soft, "左键"),
             Command::Clean => (t().primary, m.memory_hint.as_str()),
             Command::Exit => (t().danger, ""),
+            Command::Themes => (t().soft, theme::CHOICES[m.theme].1),
             _ => (t().soft, ""),
         };
         if let Some(on) = item.checked {
-            switch(c, x + WIDTH - 45., y + 16., on, hover);
+            ui::switch(c, x + WIDTH - 51., y + 16., on);
         } else {
             c.symbol(item.icon, rect(x + 15., y + 9., 14., 14.), tint);
         }
@@ -335,53 +327,57 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
                 t().text
             },
         );
+        let flyout = matches!(item.command, Command::Hidden | Command::Themes);
         if !hint.is_empty() {
-            c.text(hint, rect(x + 125., y, 100., ROW), Small, Right, t().faint);
+            let w = if flyout { 82. } else { 100. };
+            c.text(hint, rect(x + 125., y, w, ROW), Small, Right, t().faint);
         }
-        if matches!(item.command, Command::Hidden) {
+        if flyout {
             let a = x + WIDTH - 24.;
             c.line((a, y + 11.), (a + 5., y + 16.), 1.7, t().soft);
             c.line((a + 5., y + 16.), (a, y + 21.), 1.7, t().soft);
         }
     }
-    if let Some((y, h)) = m.flyout() {
+    if let Some((y, h)) = m.flyout()
+        && let Some(rows) = m.children()
+    {
         let x = l.child;
-        surface(c, x, y, l.width, h, 10.);
-        if m.hidden.is_empty() {
+        surface(c, rect(x, y, l.width, h));
+        if rows.is_empty() {
             c.text(
                 "没有已隐藏的设备",
                 rect(x + 39., y + 5., l.width - 54., ROW),
                 Label,
                 Left,
-                t().switch_off,
+                t().faint,
             );
         }
-        for (idx, name) in m.hidden.iter().enumerate().skip(m.first).take(m.capacity()) {
+        let themes = m
+            .current
+            .is_some_and(|i| matches!(m.rows[i].command, Command::Themes));
+        for (idx, name) in rows.iter().enumerate().skip(m.first).take(m.capacity()) {
             let top = y + 5. + (idx - m.first) as f32 * ROW;
             if Some(idx) == m.device {
-                c.fill(rect(x + 5., top, l.width - 10., ROW), 6., t().raised);
+                highlight(c, x, top, l.width);
+            }
+            let checked = themes && idx == m.theme;
+            if checked {
+                ui::check(c, x + 16., top + 16., 11., t().accent_text);
             }
             c.text(
                 name,
                 rect(x + 39., top, l.width - 54., ROW),
                 Label,
                 Left,
-                t().text,
+                if checked { t().accent_text } else { t().text },
             );
         }
-        if m.hidden.len() > m.capacity() {
-            let ratio = (h - 12.) / m.hidden.len() as f32;
-            c.fill(
-                rect(
-                    x + l.width - 5.,
-                    y + 6. + m.first as f32 * ratio,
-                    2.,
-                    m.capacity() as f32 * ratio,
-                ),
-                1.,
-                t().soft,
-            );
-        }
+        ui::scrollbar(
+            c,
+            rect(x + l.width - 5., y + 6., 3., h - 12.),
+            m.first as f32 * ROW,
+            rows.len() as f32 * ROW,
+        );
     }
 }
 
@@ -404,7 +400,7 @@ pub(super) fn open(app: &App) -> Result<()> {
             .map(|d| d.name.clone())
             .collect()
     });
-    let m = Menu::build(
+    let mut m = Menu::build(
         plan,
         memory,
         view.mem,
@@ -412,6 +408,7 @@ pub(super) fn open(app: &App) -> Result<()> {
         devices,
         [prefs::starts(), app.panel.topmost, app.panel.locked],
     );
+    m.theme = super::theme_choice();
     let owner = app.hwnd;
     let tx = app.sender.clone();
     show(m, move |command| {
@@ -471,7 +468,7 @@ fn create_window(mut menu: Menu, layout: Layout, run: impl Fn(Command) + 'static
                     activate = inside && matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP);
                 }
                 WM_MOUSEWHEEL if menu.expanded => {
-                    let limit = menu.hidden.len().saturating_sub(menu.capacity());
+                    let limit = menu.count().saturating_sub(menu.capacity());
                     if wp.0 >> 16 & 0x8000 != 0 {
                         menu.first = (menu.first + 1).min(limit);
                     } else {
@@ -489,7 +486,7 @@ fn create_window(mut menu: Menu, layout: Layout, run: impl Fn(Command) + 'static
                         menu.device = None;
                     }
                     VK_ESCAPE => close = true,
-                    VK_RIGHT => menu.open_devices(),
+                    VK_RIGHT => menu.open_flyout(),
                     VK_RETURN | VK_SPACE => activate = true,
                     key => menu.move_selection(key),
                 },
@@ -502,7 +499,7 @@ fn create_window(mut menu: Menu, layout: Layout, run: impl Fn(Command) + 'static
                     return Some(LRESULT(0));
                 }
                 if msg == WM_KEYDOWN {
-                    menu.open_devices();
+                    menu.open_flyout();
                 }
             }
             if close
@@ -557,7 +554,7 @@ pub(crate) fn preview(dir: &std::path::Path) -> Result<()> {
         .rows
         .iter()
         .position(|r| matches!(r.command, Command::Hidden));
-    menu.open_devices();
+    menu.open_flyout();
     canvas.begin(layout.size, 1.)?;
     paint(&canvas, &menu, &layout);
     canvas.finish_bmp(&dir.join("tray-devices.bmp"))?;
@@ -633,6 +630,7 @@ mod tests {
                 "锁定位置",
                 "显示已隐藏设备",
                 "内存清理",
+                "主题",
                 "设置…",
                 "检查更新…",
                 "退出 OneBox"
@@ -640,7 +638,7 @@ mod tests {
         );
         let m = Menu::build("", None, false, false, None, [false; 3]);
         assert!(m.status.is_empty());
-        assert_eq!(m.rows.len(), 7);
+        assert_eq!(m.rows.len(), 8);
         assert_eq!(
             m.rows.iter().filter_map(|r| r.checked).collect::<Vec<_>>(),
             [false; 3]
@@ -675,6 +673,23 @@ mod tests {
     }
 
     #[test]
+    fn theme_flyout_lists_every_choice() {
+        let mut m = example();
+        m.current = m
+            .rows
+            .iter()
+            .position(|r| matches!(r.command, Command::Themes));
+        // The row itself only opens the flyout.
+        assert!(m.selected().is_none());
+        m.open_flyout();
+        assert_eq!(m.count(), theme::CHOICES.len());
+        m.move_selection(VK_END);
+        assert!(matches!(m.selected(), Some(Command::Theme("apple-dark"))));
+        let (y, h) = m.flyout().unwrap();
+        assert!(y >= 0. && y + h <= m.height);
+    }
+
+    #[test]
     fn keyboard_wrap_and_scroll() {
         let mut m = example();
         m.move_selection(VK_UP);
@@ -683,7 +698,7 @@ mod tests {
         assert!(matches!(m.selected(), Some(Command::Show)));
         m.hidden = (0..36).map(|i| i.to_string()).collect();
         m.current = Some(5);
-        m.open_devices();
+        m.open_flyout();
         m.move_selection(VK_END);
         assert!(matches!(m.selected(),Some(Command::HideDevice(name,false)) if name=="35"));
         assert_eq!(m.first + m.capacity(), 36);

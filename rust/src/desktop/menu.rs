@@ -2,7 +2,10 @@
 //! messages are dispatched inside TrackPopupMenu's nested message loop.
 use super::*;
 use crate::drawing::{Align::Left, Canvas, Font::*, rect};
-use crate::theme::{self, t};
+use crate::{
+    theme::{self, t},
+    ui,
+};
 use std::cell::RefCell;
 use windows::Win32::UI::{Controls::*, HiDpi::GetDpiForWindow};
 
@@ -33,13 +36,11 @@ fn height(id: u32) -> f32 {
 }
 fn row(c: &Canvas, id: u32, label: &str, y: f32, width: f32, selected: bool, checked: bool) {
     let h = height(id);
-    c.fill(rect(0., y, width, h), 0., t().bg);
+    c.fill(rect(0., y, width, h), 0., t().card);
     if id == 0 {
-        c.line((10., y + 4.), (width - 10., y + 4.), 1., t().border);
+        ui::divider(c, 10., y + 4., width - 20.);
     } else if id == HEADER {
-        c.fill(rect(13., y + 13., 18., 18.), 5., t().primary);
-        c.fill(rect(17., y + 17., 10., 10.), 3., t().bg);
-        c.fill(rect(22., y + 22., 5., 5.), 1.5, t().accent_text);
+        ui::logo(c, 13., y + 13.);
         c.text("OneBox", rect(39., y, 62., h), Brand, Left, t().text);
         c.text(
             concat!("v", env!("CARGO_PKG_VERSION")),
@@ -48,14 +49,14 @@ fn row(c: &Canvas, id: u32, label: &str, y: f32, width: f32, selected: bool, che
             Left,
             t().soft,
         );
-        c.line((10., y + h - 1.), (width - 10., y + h - 1.), 1., t().border);
+        ui::divider(c, 10., y + h - 1., width - 20.);
     } else {
         if selected {
-            c.fill(rect(4., y + 1., width - 8., h - 2.), 6., t().active);
+            let r = rect(4., y + 1., width - 8., h - 2.);
+            c.fill(r, t().control_radius, t().hover);
         }
         if checked {
-            c.line((13., y + 16.), (17., y + 20.), 1.7, t().accent_text);
-            c.line((17., y + 20.), (24., y + 12.), 1.7, t().accent_text);
+            ui::check(c, 13., y + 16., 11., t().accent_text);
         }
         c.text(
             label,
@@ -84,7 +85,7 @@ impl Theme {
         })
         .ok()?;
         unsafe {
-            let brush = CreateSolidBrush(COLORREF(theme::bgr(t().bg)));
+            let brush = CreateSolidBrush(COLORREF(theme::bgr(t().card)));
             if brush.is_invalid() {
                 return None;
             }

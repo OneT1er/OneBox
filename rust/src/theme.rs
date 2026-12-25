@@ -16,7 +16,6 @@ pub enum Slider {
 #[derive(Debug)]
 pub struct Theme {
     pub id: &'static str,
-    pub name: &'static str,
     pub dark: bool,
 
     // Surfaces, from the window ground up to controls inside a card.
@@ -75,7 +74,6 @@ pub struct Theme {
 
 pub static VIOLET: Theme = Theme {
     id: "violet",
-    name: "紫影",
     dark: true,
     bg: 0x17151f,
     sidebar: 0x17151f,
@@ -120,7 +118,6 @@ pub static VIOLET: Theme = Theme {
 
 pub static APPLE_LIGHT: Theme = Theme {
     id: "apple-light",
-    name: "苹果 · 浅色",
     dark: false,
     bg: 0xf2f2f7,
     sidebar: 0xe9e9ef,
@@ -165,7 +162,6 @@ pub static APPLE_LIGHT: Theme = Theme {
 
 pub static APPLE_DARK: Theme = Theme {
     id: "apple-dark",
-    name: "苹果 · 深色",
     dark: true,
     bg: 0x1c1c1e,
     sidebar: 0x232325,

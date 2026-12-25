@@ -36,18 +36,27 @@ struct Form<'a> {
     values: Vec<String>,
 }
 
+/// Match the title bar to the theme and repaint. Colors are read on paint.
+fn dress(hwnd: HWND) {
+    let dark = t().dark as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            4,
+        );
+        let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+        let _ = RedrawWindow(Some(hwnd), None, None, flags);
+    }
+}
+
 unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     unsafe {
         match msg {
             WM_INITDIALOG => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp.0);
-                let dark = 1i32;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    (&raw const dark).cast(),
-                    4,
-                );
+                dress(hwnd);
                 let form = &*(lp.0 as *const Form);
                 for (i, field) in form.fields.iter().enumerate() {
                     let _ = SetDlgItemTextW(hwnd, FIELD + i as i32, &HSTRING::from(field.initial));
@@ -75,10 +84,19 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let _ = EndDialog(hwnd, id as isize);
                 1
             }
+            // The main window reloads the theme during the same broadcast.
+            WM_SETTINGCHANGE => {
+                let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(0), LPARAM(0));
+                0
+            }
+            WM_APP => {
+                dress(hwnd);
+                1
+            }
             WM_CTLCOLORDLG | WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let dc = HDC(wp.0 as *mut _);
                 let bg = if msg == WM_CTLCOLOREDIT {
-                    COLORREF(theme::bgr(t().outline))
+                    COLORREF(theme::bgr(t().well))
                 } else {
                     COLORREF(theme::bgr(t().card))
                 };

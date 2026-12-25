@@ -2,7 +2,8 @@ use super::*;
 use crate::theme::{self, t};
 use crate::{
     desktop,
-    drawing::{Align::*, Canvas, Font::*, rect},
+    drawing::{Align::*, Canvas, Font::*, Rect, rect},
+    ui,
     windows_ui::{self, Frame},
 };
 use std::{cell::Cell, collections::HashMap};
@@ -10,6 +11,7 @@ use windows::{
     Win32::{
         Graphics::{Direct2D::ID2D1Bitmap, Dwm::*},
         UI::{
+            Controls::WM_MOUSELEAVE,
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, SetWindowSubclass},
@@ -21,6 +23,27 @@ use windows::{
 const SIZE_DIP: (f32, f32) = (360., 560.);
 const SHOWN: usize = 7;
 const STEP: f32 = 61.;
+const FILTERS: [&str; 3] = ["全部", "文本", "图片"];
+// Shared by painting and hit testing.
+fn search_box() -> Rect {
+    rect(12., 42., 172., 32.)
+}
+fn filter_box() -> Rect {
+    rect(192., 42., 156., 32.)
+}
+fn clear_box() -> Rect {
+    rect(284., 521., 64., 30.)
+}
+fn row_box(i: usize) -> Rect {
+    rect(12., 82. + i as f32 * STEP, 336., 57.)
+}
+fn delete_box(row: Rect) -> Rect {
+    rect(row.right - 36., row.top + 4., 28., 28.)
+}
+/// The one action offered when the list is empty.
+fn empty_action() -> Rect {
+    rect(125., 292., 110., 30.)
+}
 thread_local! {static WINDOW:Cell<HWND>=Cell::new(HWND::default());}
 
 unsafe extern "system" fn keys(
@@ -80,10 +103,11 @@ impl List {
             .max((self.selected + 1).saturating_sub(SHOWN));
     }
     fn index(&self, f: Frame) -> Option<usize> {
-        if !f.over(10., 80., 340., SHOWN as f32 * STEP) {
+        let list = row_box(0);
+        if !f.over(list.left, list.top, ui::width(list), SHOWN as f32 * STEP) {
             return None;
         }
-        let n = self.first + ((f.y - 80.) / STEP) as usize;
+        let n = self.first + ((f.y - list.top) / STEP) as usize;
         (n < self.rows.len()).then_some(n)
     }
 }
@@ -131,10 +155,31 @@ impl Panel {
         }
         Ok(())
     }
+    fn empty(&self) -> bool {
+        self.data.lock().unwrap().items.is_empty()
+    }
+    fn show(&mut self, filter: usize) {
+        self.list.filter = filter;
+        self.list.selected = 0;
+        self.update();
+    }
+    /// Leave an empty list: drop the filters, or close when nothing is saved.
+    fn reset(&mut self) -> Result<()> {
+        if self.empty() {
+            windows_ui::close(self.frame.hwnd);
+            return Ok(());
+        }
+        self.show(0);
+        // EN_CHANGE arrives while this handler is borrowed, so set both.
+        self.list.query.clear();
+        self.update();
+        unsafe { SetWindowTextW(self.search, w!("")) }
+    }
     fn click(&mut self, right: bool) -> Result<()> {
         let f = self.frame;
         if let Some(i) = self.list.index(f) {
-            self.activate(i, right || f.x > 315.)?
+            let row = row_box(i - self.list.first);
+            self.activate(i, right || f.on(delete_box(row)))?
         } else if !right {
             if f.over(324., 4., 32., 32.) {
                 windows_ui::close(f.hwnd);
@@ -147,11 +192,15 @@ impl Panel {
                         Some(LPARAM(0)),
                     );
                 }
-            } else if f.over(194., 40., 156., 32.) {
-                self.list.filter = ((f.x - 194.) / 52.) as usize;
-                self.list.selected = 0;
-                self.update();
-            } else if f.over(297., 520., 53., 32.)
+            } else if let Some(i) = ui::segments(filter_box(), FILTERS.len())
+                .into_iter()
+                .position(|cell| f.on(cell))
+            {
+                self.show(i);
+            } else if self.list.rows.is_empty() && f.on(empty_action()) {
+                self.reset()?;
+            } else if f.on(clear_box())
+                && !self.empty()
                 && unsafe {
                     MessageBoxW(
                         Some(f.hwnd),
@@ -169,63 +218,74 @@ impl Panel {
         Ok(())
     }
     fn paint(&mut self, dc: HDC) -> Result<()> {
-        let f = self.frame;
-        let list = &self.list;
         self.canvas.begin(self.size, self.scale)?;
+        // This window is opaque: paint the corners outside the rounded ground.
+        let whole = rect(0., 0., SIZE_DIP.0, SIZE_DIP.1);
+        self.canvas.fill(whole, 0., t().border);
+        self.frame.header(&self.canvas, "Clipboard", "剪贴板历史");
+        self.draw_filters();
+        if self.list.rows.is_empty() {
+            self.draw_empty();
+        } else {
+            self.draw_rows();
+        }
+        self.draw_footer();
+        self.canvas.blit(dc)
+    }
+    fn draw_filters(&self) {
+        let (c, f) = (&self.canvas, self.frame);
+        let r = search_box();
+        let edge = if f.on(r) { t().primary } else { t().outline };
+        ui::outlined(c, r, t().control_radius, t().well, edge);
+        c.text(
+            "\u{e721}",
+            rect(r.left + 4., r.top, 22., 32.),
+            Icon,
+            Center,
+            t().soft,
+        );
+        let r = filter_box();
+        let over = ui::segments(r, FILTERS.len())
+            .into_iter()
+            .position(|cell| f.on(cell));
+        ui::segmented(c, r, &FILTERS, Some(self.list.filter), over);
+    }
+    fn draw_empty(&self) {
+        let (title, hint, action) = if self.empty() {
+            ("还没有记录", "复制文本或图片后会出现在这里", "关闭")
+        } else {
+            ("没有匹配的记录", "换个关键词，或查看全部记录", "查看全部")
+        };
         let c = &self.canvas;
-        f.header(c, "Clipboard", "剪贴板历史");
-        c.fill(rect(10., 40., 178., 32.), 7., t().card);
-        c.text("\u{e721}", rect(14., 40., 22., 32.), Icon, Center, t().soft);
-        c.fill(rect(194., 40., 156., 32.), 7., t().card);
-        for (i, name) in ["全部", "文本", "图片"].iter().enumerate() {
-            let x = 194. + 52. * i as f32;
-            if i == list.filter {
-                c.fill(rect(x + 1., 41., 50., 30.), 6., t().selected);
-            }
-            c.text(
-                name,
-                rect(x, 40., 52., 32.),
-                Label,
-                Center,
-                if i == list.filter { t().text } else { t().soft },
-            );
-        }
-        if list.rows.is_empty() {
-            c.text(
-                if self.data.lock().unwrap().items.is_empty() {
-                    "（暂无记录）"
-                } else {
-                    "没有匹配的记录"
-                },
-                rect(10., 100., 340., 32.),
-                Label,
-                Center,
-                t().soft,
-            );
-        }
+        c.symbol("Clipboard", rect(166., 196., 28., 28.), t().faint);
+        c.text(title, rect(12., 234., 336., 24.), Heading, Center, t().text);
+        c.text(hint, rect(12., 258., 336., 22.), Small, Center, t().soft);
+        self.frame.button(c, empty_action(), action, false);
+    }
+    fn draw_rows(&mut self) {
+        let (c, f, list) = (&self.canvas, self.frame, &self.list);
         for (i, row) in list.rows.iter().enumerate().skip(list.first).take(SHOWN) {
-            let y = 80. + (i - list.first) as f32 * STEP;
-            let selected = list.selected == i;
-            let hovered = list.index(f) == Some(i);
-            c.fill(
-                rect(10., y, 337., 57.),
-                6.,
-                if selected { t().primary } else { t().card },
-            );
-            c.fill(
-                rect(11., y + 1., 335., 55.),
-                5.,
-                if hovered { t().hover } else { t().card },
-            );
-            c.symbol(
-                "Delete",
-                rect(322., y + 11., 13., 13.),
-                if hovered && f.x > 315. {
-                    t().danger
-                } else {
-                    t().faint
-                },
-            );
+            let r = row_box(i - list.first);
+            let hovered = f.on(r);
+            let edge = if list.selected == i {
+                t().primary
+            } else if t().dark {
+                t().card
+            } else {
+                t().border
+            };
+            let ground = if hovered { t().hover } else { t().card };
+            ui::outlined(c, r, t().control_radius, ground, edge);
+            if hovered || list.selected == i {
+                let r = delete_box(r);
+                let over = f.on(r);
+                if over {
+                    c.fill(r, t().control_radius, t().danger_surface);
+                }
+                let tint = if over { t().danger } else { t().faint };
+                c.symbol("Delete", ui::centered(r, 13., 13.), tint);
+            }
+            let (x, y) = (r.left + 12., r.top);
             match row {
                 Entry::Text(s) => {
                     let text = s
@@ -233,16 +293,10 @@ impl Panel {
                         .take(110)
                         .collect::<String>()
                         .replace(['\r', '\n'], " ");
-                    c.text(
-                        &text,
-                        rect(20., y + 5., 288., 31.),
-                        Paragraph,
-                        Left,
-                        t().text,
-                    );
+                    c.text(&text, rect(x, y + 5., 284., 31.), Paragraph, Left, t().text);
                     c.text(
                         &format!("{} 字", s.chars().count()),
-                        rect(20., y + 35., 286., 17.),
+                        rect(x, y + 35., 284., 17.),
                         Small,
                         Left,
                         t().soft,
@@ -253,57 +307,40 @@ impl Panel {
                         .images
                         .entry(path.clone())
                         .or_insert_with(|| c.bitmap(&History::image(path).ok()?, 144).ok());
-                    let r = rect(20., y + 6., 72., 44.);
-                    c.fill(r, 6., t().bg);
+                    let r = rect(x, y + 6., 72., 44.);
+                    c.fill(r, t().control_radius, t().well);
                     if let Some(bitmap) = image {
                         c.picture(bitmap, r, 1., (0., 0.));
                     }
-                    c.text(
-                        "图片",
-                        rect(104., y + 7., 200., 22.),
-                        Heading,
-                        Left,
-                        t().text,
-                    );
-                    c.text(
-                        "单击复制图片",
-                        rect(104., y + 28., 200., 20.),
-                        Small,
-                        Left,
-                        t().soft,
-                    );
+                    let x = x + 84.;
+                    c.text("图片", rect(x, y + 7., 196., 22.), Heading, Left, t().text);
+                    let hint = "单击复制图片";
+                    c.text(hint, rect(x, y + 28., 196., 20.), Small, Left, t().soft);
                 }
             }
         }
-        if list.rows.len() > SHOWN {
-            let step = STEP * SHOWN as f32 / list.rows.len() as f32;
-            c.fill(
-                rect(
-                    350.,
-                    80. + step * list.first as f32,
-                    3.,
-                    step * SHOWN as f32,
-                ),
-                1.5,
-                t().disabled,
-            );
-        }
-        c.line((0., 514.), (360., 514.), 1., t().raised);
+        let track = rect(351., row_box(0).top, 4., SHOWN as f32 * STEP - 4.);
+        ui::scrollbar(
+            c,
+            track,
+            list.first as f32 * STEP,
+            list.rows.len() as f32 * STEP - 4.,
+        );
+    }
+    fn draw_footer(&self) {
+        let c = &self.canvas;
+        ui::divider(c, 1., 514., SIZE_DIP.0 - 2.);
         c.text(
-            "单击复制 · 右键删除 · ↑↓ Enter 键盘选取",
-            rect(10., 514., 285., 44.),
-            Small,
+            "↑↓ 选择 · Enter 复制 · 右键删除 · Esc 关闭",
+            rect(12., 514., 268., 44.),
+            Hint,
             Left,
             t().soft,
         );
-        c.text(
-            "清空",
-            rect(297., 520., 53., 32.),
-            Label,
-            Center,
-            t().danger,
-        );
-        c.blit(dc)
+        if !self.empty() {
+            let r = clear_box();
+            ui::button(c, r, "清空", ui::Kind::Danger, self.frame.on(r));
+        }
     }
 
     fn dispatch(
@@ -324,8 +361,8 @@ impl Panel {
                         None,
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
                         px(38.),
-                        px(47.),
-                        px(143.),
+                        px(49.),
+                        px(140.),
                         px(20.),
                         Some(hwnd),
                         None,
@@ -360,8 +397,8 @@ impl Panel {
                 WM_CTLCOLOREDIT => {
                     let dc = HDC(wp.0 as *mut _);
                     SetTextColor(dc, COLORREF(theme::bgr(t().text)));
-                    SetBkColor(dc, COLORREF(theme::bgr(t().card)));
-                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().card)));
+                    SetBkColor(dc, COLORREF(theme::bgr(t().well)));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().well)));
                     return Ok(Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize)));
                 }
                 WM_COMMAND if (wp.0 >> 16) as u32 == EN_CHANGE => {
@@ -386,7 +423,16 @@ impl Panel {
                             .saturating_add_signed(-2 * delta.signum() as isize),
                     );
                 }
+                // Sent by `redraw_all` after a theme change. The search box
+                // asks for its colors again when it repaints.
+                WM_TIMER => {
+                    let _ = InvalidateRect(Some(self.search), None, true);
+                }
+                WM_MOUSELEAVE => (self.frame.x, self.frame.y) = (-1., -1.),
                 WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE => {
+                    if self.frame.x < 0. {
+                        track_leave(hwnd);
+                    }
                     let p = windows_ui::coordinates(lp);
                     self.frame.x = p.x as f32 / self.scale;
                     self.frame.y = p.y as f32 / self.scale;
@@ -414,6 +460,18 @@ impl Panel {
             }
         }
         Ok(Some(LRESULT(0)))
+    }
+}
+/// Ask Windows for one WM_MOUSELEAVE so hover states do not stick.
+fn track_leave(hwnd: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        hwndTrack: hwnd,
+        dwFlags: TME_LEAVE,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut track);
     }
 }
 fn position(work: RECT, size: SIZE, cursor: Option<POINT>) -> POINT {
@@ -472,6 +530,8 @@ fn create(owner: HWND, data: Arc<Mutex<History>>, at_cursor: bool) -> Result<HWN
             frame: Frame {
                 width: SIZE_DIP.0,
                 height: SIZE_DIP.1,
+                x: -1.,
+                y: -1.,
                 ..Default::default()
             },
             search: HWND::default(),

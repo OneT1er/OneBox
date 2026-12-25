@@ -1,9 +1,10 @@
-use crate::theme::t;
 use crate::{
     desktop,
     drawing::{Align::*, Canvas, Font::*, rect},
     prefs,
     screenshot::Report,
+    theme::t,
+    ui::{self, Kind},
     windows_ui,
 };
 use std::{
@@ -46,8 +47,13 @@ struct Card {
 impl Card {
     fn draw(&self, c: &Canvas, remaining: f32) {
         let (w, h) = (self.w, self.h);
-        c.fill(rect(0., 0., w, h), 11., t().selected);
-        c.fill(rect(1., 1., w - 2., h - 2.), 10., t().card);
+        ui::outlined(
+            c,
+            rect(0., 0., w, h),
+            t().window_radius,
+            t().card,
+            t().outline,
+        );
         let top = if self.compact || self.report.is_err() {
             8.
         } else {
@@ -81,7 +87,7 @@ impl Card {
                 } else {
                     rect(8., 8., w - 16., 168.)
                 };
-                c.fill(r, 7., t().bg);
+                c.fill(r, t().control_radius, t().well);
                 if let Some(img) = &self.image {
                     c.picture(img, r, 1., (0., 0.));
                 }
@@ -111,14 +117,8 @@ impl Card {
                         Left,
                         t().soft,
                     );
-                    c.fill(rect(w - 122., top + 3., 84., 30.), 6., t().selected);
-                    c.text(
-                        "打开文件夹",
-                        rect(w - 122., top + 3., 84., 30.),
-                        Label,
-                        Center,
-                        t().text,
-                    );
+                    let open = rect(w - 122., top + 3., 84., 30.);
+                    ui::button(c, open, "打开文件夹", Kind::Secondary, false);
                 }
             }
         }

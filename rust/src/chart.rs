@@ -4,6 +4,7 @@ use crate::{
     history::{Data, Segment, Series},
     prefs,
     timestamp::{clock, now},
+    ui,
     windows_ui::{self, Content, Frame},
 };
 use std::collections::HashSet;
@@ -19,16 +20,11 @@ const RANGES: [(&str, i64); 8] = [
     ("12 小时", 43200),
     ("全天", 86400),
 ];
-const COLORS: [u32; 8] = [
-    t().accent_text,
-    t().series[1],
-    t().warn,
-    t().info,
-    t().danger,
-    t().success,
-    t().series[5],
-    t().series[2],
-];
+/// The six series colors, then two status colors that stay apart from them.
+fn colors() -> [u32; 8] {
+    let [a, b, c, d, e, f] = t().series;
+    [a, b, c, d, e, f, t().danger, t().soft]
+}
 const LEFT: f32 = 66.;
 const WIDTH: f32 = 726.;
 const BOTTOM: f32 = 479.;
@@ -287,29 +283,22 @@ impl Content for Chart {
     }
     fn draw(&mut self, c: &Canvas, f: Frame) {
         f.header(c, "Performance", "性能趋势");
-        c.fill(rect(14., 40., 580., 34.), 8., t().card);
-        for (i, (name, _)) in RANGES.iter().enumerate() {
-            let x = 16. + 72. * i as f32;
-            let r = rect(x, 42., 72., 30.);
-            if self.range == i {
-                c.fill(r, 6., t().selected)
-            } else if f.over(x, 42., 72., 30.) {
-                c.fill(r, 6., t().hover)
-            }
-            c.text(
-                name,
-                r,
-                Label,
-                Center,
-                if self.range == i { t().text } else { t().soft },
-            );
-        }
+        let palette = colors();
+        let presets = RANGES.map(|(name, _)| name);
+        let over = (0..RANGES.len()).find(|i| f.over(16. + 72. * *i as f32, 42., 72., 30.));
+        ui::segmented(
+            c,
+            rect(14., 40., 580., 34.),
+            &presets,
+            Some(self.range),
+            over,
+        );
         let (from, to) = self.bounds();
         if self.zoom.is_some() {
             c.text(
-                "按住鼠标左键左右拖动",
+                "按住左键左右拖动 · 滚轮缩放",
                 rect(590., 0., 220., 40.),
-                Small,
+                Hint,
                 Right,
                 t().soft,
             );
@@ -325,7 +314,7 @@ impl Content for Chart {
             c.text(
                 &format!("每 {} 秒采样 · 悬停读数 · 滚轮缩放", self.interval),
                 rect(600., 40., 246., 34.),
-                Small,
+                Hint,
                 Right,
                 t().soft,
             );
@@ -353,12 +342,12 @@ impl Content for Chart {
         let y = |v: f32, temp: bool| {
             BOTTOM - (v / if temp { 100. } else { max_rpm }).clamp(0., 1.) * (BOTTOM - top)
         };
-        c.fill(rect(14., top - 6., 832., 552. - top), 10., t().card);
+        ui::card(c, rect(14., top - 6., 832., 552. - top));
         let fan = self.lines.iter().any(|s| !s.temp);
         for i in 0..=5 {
             let n = i as f32 * 20.;
             let yy = y(n, true);
-            c.line((LEFT, yy), (LEFT + WIDTH, yy), 0.7, t().selected);
+            c.line((LEFT, yy), (LEFT + WIDTH, yy), 0.7, t().border);
             c.text(
                 &format!("{n}°"),
                 rect(19., yy - 9., 39., 18.),
@@ -380,14 +369,14 @@ impl Content for Chart {
             let warn = y(self.warn, true);
             for i in 0..72 {
                 let xx = LEFT + 10. * i as f32;
-                c.line((xx, warn), (xx + 5., warn), 1., t().warn_surface)
+                c.line((xx, warn), (xx + 5., warn), 1., t().warn)
             }
         }
         for i in 0..=6 {
             let xx = LEFT + i as f32 * WIDTH / 6.;
-            let t = self.time_at(xx).round() as i64;
+            let at = self.time_at(xx).round() as i64;
             c.text(
-                &clock(t),
+                &clock(at),
                 rect(xx - 36., BOTTOM + 24., 72., 20.),
                 Small,
                 Center,
@@ -399,20 +388,13 @@ impl Content for Chart {
             let color = if hidden {
                 t().disabled
             } else {
-                COLORS[i % COLORS.len()]
+                palette[i % palette.len()]
             };
             let (xx, yy) = Self::chip(i);
             if yy < top {
-                c.fill(rect(xx, yy, 161., 26.), 6., t().selected);
-                c.fill(
-                    rect(xx + 1., yy + 1., 159., 24.),
-                    5.,
-                    if f.over(xx, yy, 161., 26.) {
-                        t().hover
-                    } else {
-                        t().bg
-                    },
-                );
+                let r = rect(xx, yy, 161., 26.);
+                let ground = if f.on(r) { t().hover } else { t().card };
+                ui::outlined(c, r, t().control_radius, ground, t().outline);
                 c.fill(rect(xx + 9., yy + 9., 8., 8.), 4., color);
                 c.text(
                     &series.name,
@@ -471,9 +453,16 @@ impl Content for Chart {
         }
         if !self.lines.iter().any(|s| s.points.iter().any(visible)) {
             c.text(
-                "暂无数据",
-                rect(LEFT, top, WIDTH, BOTTOM - top),
-                Brand,
+                "这段时间没有数据",
+                rect(LEFT, top, WIDTH, BOTTOM - top - 24.),
+                Heading,
+                Center,
+                t().text,
+            );
+            c.text(
+                "换一个更长的时间范围，或稍后再看。",
+                rect(LEFT, top + 24., WIDTH, BOTTOM - top - 24.),
+                Label,
                 Center,
                 t().soft,
             );
@@ -492,7 +481,7 @@ impl Content for Chart {
                 c.fill(
                     rect(left, BOTTOM + 7., (right - left).max(0.8), 9.),
                     1.,
-                    COLORS[tint % COLORS.len()],
+                    palette[tint % palette.len()],
                 );
             }
         }
@@ -504,13 +493,10 @@ impl Content for Chart {
                 .find(|s| s.start <= at && at < s.end)
                 .map_or("", |s| s.exe.as_str());
             let xx = (f.x - 90.).clamp(LEFT, LEFT + WIDTH - 180.);
-            c.fill(rect(xx, top + 6., 180., 25.), 6., t().selected);
-            c.text(
+            ui::tooltip(
+                c,
+                rect(xx, top + 6., 180., 25.),
                 &format!("{}  {exe}", clock(at)),
-                rect(xx + 6., top + 6., 168., 25.),
-                Small,
-                Center,
-                t().text,
             );
         }
     }

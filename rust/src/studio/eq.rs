@@ -1,7 +1,8 @@
 use super::{control::Shared, dsp::HZ};
 use crate::theme::t;
 use crate::{
-    drawing::{Align::*, Canvas, Font::*, rect},
+    drawing::{Align::*, Canvas, Font::*, Rect, rect},
+    ui,
     windows_ui::{self, Content, Frame},
 };
 use windows::{Win32::Foundation::HWND, core::Result};
@@ -28,6 +29,13 @@ const CURVES: [[i8; 10]; 7] = [
     [-12, -10, -6, 1, 3, 4, 3, 0, -6, -10],
     [-4, -3, -2, 0, 1, 3, 4, 3, 1, 0],
 ];
+// Shared by painting and hit testing.
+fn power_box() -> Rect {
+    rect(592., 44., 98., 28.)
+}
+fn preset_box() -> Rect {
+    rect(16., 82., 674., 32.)
+}
 pub struct Equalizer {
     state: Shared,
     selected: Option<usize>,
@@ -83,27 +91,25 @@ impl Content for Equalizer {
         let state = self.state.borrow();
         let s = &state.config;
         c.text(
-            "拖动圆点改变音色，增益范围 −12 到 +12 dB。只影响人声。",
-            rect(18., 44., 520., 28.),
-            Label,
+            "拖动圆点调整增益，范围 −12 到 +12 dB，只影响人声。",
+            rect(16., 44., 520., 28.),
+            Small,
             Left,
             t().soft,
         );
-        f.button(
-            c,
-            rect(597., 44., 91., 27.),
-            if s.eq { "已开启" } else { "已关闭" },
-            s.eq,
-        );
-        for (i, name) in LABELS.iter().enumerate() {
-            f.button(
-                c,
-                rect(18. + i as f32 * 84.5, 83., 79., 28.),
-                name,
-                s.eq_preset == NAMES[i],
-            );
-        }
-        c.fill(rect(18., 122., 670., 194.), 9., t().card);
+        let r = power_box();
+        let hover = f.on(r);
+        let ground = if hover { t().hover } else { t().card };
+        ui::outlined(c, r, t().control_radius, ground, t().outline);
+        let label = if s.eq { "已开启" } else { "已关闭" };
+        c.text(label, rect(602., 44., 44., 28.), Small, Left, t().text);
+        ui::switch(c, 648., 58., s.eq);
+        let chosen = NAMES.iter().position(|name| s.eq_preset == *name);
+        let over = ui::segments(preset_box(), NAMES.len())
+            .into_iter()
+            .position(|cell| f.on(cell));
+        ui::segmented(c, preset_box(), &LABELS, chosen, over);
+        ui::card(c, rect(16., 122., 674., 194.));
         for db in [-12, -6, 0, 6, 12] {
             let y = 218. - db as f32 * 6.5;
             c.text(
@@ -117,25 +123,22 @@ impl Content for Equalizer {
                 (50., y),
                 (667., y),
                 1.,
-                if db == 0 { t().disabled } else { t().selected },
+                if db == 0 { t().disabled } else { t().border },
             );
         }
+        // A switched-off equalizer keeps its curve, drawn without the accent.
+        let tint = if s.eq { t().primary } else { t().disabled };
+        let near = f
+            .over(46., 125., 628., 184.)
+            .then(|| ((f.x - 66.) / 66.).round().clamp(0., 9.) as usize);
+        let active = self.selected.or(near);
         let mut prev = None;
         for (i, hz) in HZ.into_iter().enumerate() {
             let (x, y) = (66. + i as f32 * 66., 218. - 6.5 * s.bands[i]);
             if let Some(last) = prev {
-                c.line(last, (x, y), 2., t().accent_text);
+                c.line(last, (x, y), 2., tint);
             }
             prev = Some((x, y));
-            c.fill(
-                rect(x - 6., y - 6., 12., 12.),
-                6.,
-                if self.selected == Some(i) {
-                    t().text
-                } else {
-                    t().accent_text
-                },
-            );
             let hz = if hz >= 1000. {
                 format!("{}k", hz / 1000.)
             } else {
@@ -147,16 +150,28 @@ impl Content for Equalizer {
                 rect(x - 28., 342., 56., 24.),
                 Heading,
                 Center,
-                t().text,
+                if active == Some(i) {
+                    t().accent_text
+                } else {
+                    t().text
+                },
             );
+        }
+        // The knobs go last, over the curve.
+        for (i, band) in s.bands.iter().enumerate() {
+            let (x, y) = (66. + i as f32 * 66., 218. - 6.5 * band);
+            let d = if active == Some(i) { 16. } else { 12. };
+            let r = rect(x - d / 2., y - d / 2., d, d);
+            ui::outlined(c, r, d / 2., t().knob_on, tint);
         }
     }
     fn click(&mut self, f: Frame) -> Result<()> {
-        if f.over(597., 44., 91., 27.) {
+        if f.on(power_box()) {
             return self.state.borrow_mut().edit(|s| s.eq = !s.eq);
         }
-        for (i, key) in NAMES.iter().enumerate() {
-            if f.over(18. + i as f32 * 84.5, 83., 79., 28.) {
+        let cells = ui::segments(preset_box(), NAMES.len());
+        for (i, (key, cell)) in NAMES.iter().zip(cells).enumerate() {
+            if f.on(cell) {
                 return self.state.borrow_mut().edit(|s| {
                     s.eq_preset = (*key).into();
                     s.eq = true;

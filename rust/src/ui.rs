@@ -16,7 +16,6 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Neutral,
-    Accent,
     Warn,
     Danger,
     Success,
@@ -283,7 +282,6 @@ pub fn field(c: &Canvas, r: Rect, value: &str, placeholder: &str, hover: bool) {
 pub fn tone(tone: Tone) -> (u32, u32) {
     match tone {
         Tone::Neutral => (t().soft, t().raised),
-        Tone::Accent => (t().accent_text, t().active),
         Tone::Warn => (t().warn, t().warn_surface),
         Tone::Danger => (t().danger, t().danger_surface),
         Tone::Success => (t().success, t().success_surface),

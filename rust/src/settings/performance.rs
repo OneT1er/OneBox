@@ -170,35 +170,10 @@ impl Settings {
                 count(TYPES[2])
             )
         };
-        c.text(
-            &stats,
-            rect(255., y - 40., 287., 30.),
-            Small,
-            Right,
-            t().soft,
-        );
-        c.fill(rect(LEFT, y, WIDTH, 73.), 9., t().card);
-        for (i, row) in self.rows.iter().take(3).enumerate() {
-            let x = LEFT + 12. + i as f32 * 124.;
-            let r = rect(x, y + 30., 114., 31.);
-            c.text(
-                &row.label,
-                rect(x, y + 8., 112., 18.),
-                Small,
-                Left,
-                [t().soft, t().warn, t().danger][i],
-            );
-            field(c, f, r, self.read(&row.key));
-            c.text(
-                if i == 0 { "ms" } else { "°C" },
-                rect(x + 80., y + 30., 26., 31.),
-                Small,
-                Right,
-                t().soft,
-            );
-            hits.push((r, Op::Field(i)));
-        }
-        y += 85.;
+        let r = rect(LEFT + 4., y, WIDTH - 8., 20.);
+        c.text("监控指标", r, Heading, Left, t().soft);
+        c.text(&stats, r, Small, Right, t().soft);
+        y += 28.;
         let keys = metrics(self.read(METRICS));
         let items: Vec<_> = keys
             .iter()
@@ -219,32 +194,31 @@ impl Settings {
             self.groups.collapsed.set(Some(closed));
         }
         let filter = self.groups.filter;
-        c.fill(rect(LEFT, y, 306., 32.), 7., t().card);
-        for (i, label) in ["全部", "温度", "风扇", "控制"].iter().enumerate() {
-            let n = items.iter().filter(|it| i == 0 || i == it.ty + 1).count();
-            let r = rect(LEFT + 2. + i as f32 * 75.5, y + 2., 75.5, 28.);
-            if filter == i || over(f, r) {
-                c.fill(r, 6., if i == filter { t().active } else { t().raised });
-            }
-            c.text(
-                &format!("{label} {n}"),
-                r,
-                if i == filter { Heading } else { Label },
-                Center,
-                if i == filter { t().text } else { t().soft },
-            );
+        let labels: Vec<_> = ["全部", "温度", "风扇", "控制"]
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let n = items.iter().filter(|it| i == 0 || i == it.ty + 1).count();
+                format!("{label} {n}")
+            })
+            .collect();
+        let bar = rect(LEFT, y, 340., 32.);
+        let cells = ui::segments(bar, labels.len());
+        let hover = cells.iter().position(|&r| over(f, r));
+        ui::segmented(c, bar, &labels, Some(filter), hover);
+        for (i, r) in cells.into_iter().enumerate() {
             hits.push((r, Op::Filter(i)));
         }
-        let add = rect(470., y, 72., 32.);
+        let add = rect(LEFT + WIDTH - 88., y + 1., 88., 30.);
         hits.push((add, Op::Add));
-        f.button(c, add, "+ 添加", true);
-        y += 42.;
+        f.button(c, add, "添加…", true);
+        y += 44.;
         let warn = self.read("Temp.WarnC").parse::<f32>().unwrap_or(80.);
         if items.is_empty() {
-            c.fill(rect(LEFT, y, WIDTH, 44.), 9., t().card);
+            ui::card(c, rect(LEFT, y, WIDTH, 44.));
             c.text(
                 "暂无指标，点击上方「添加」选择传感器",
-                rect(170., y, 350., 44.),
+                rect(LEFT + 16., y, 480., 44.),
                 Label,
                 Left,
                 t().soft,
@@ -265,11 +239,11 @@ impl Settings {
             } else {
                 36.
             };
-            c.fill(rect(LEFT, y, WIDTH, h), 9., t().card);
+            ui::card(c, rect(LEFT, y, WIDTH, h));
             let r = rect(LEFT, y, WIDTH, 36.);
             hits.push((r, Op::Group(i)));
             if over(f, r) {
-                c.fill(r, 8., t().raised);
+                c.fill(ui::inset(r, 2.), t().card_radius - 2., t().hover);
             }
             c.symbol(
                 if expanded {
@@ -277,20 +251,20 @@ impl Settings {
                 } else {
                     "ChevronRight"
                 },
-                rect(168., y + 12., 12., 12.),
+                rect(LEFT + 14., y + 12., 12., 12.),
                 t().soft,
             );
             let width = c.measure(category, Heading, 8192.).0;
             c.text(
                 category,
-                rect(188., y, width + 4., 36.),
+                rect(LEFT + 36., y, width + 4., 36.),
                 Heading,
                 Left,
                 t().text,
             );
             c.text(
                 &format!("{} 项", group.len()),
-                rect(198. + width, y, 48., 36.),
+                rect(LEFT + 46. + width, y, 60., 36.),
                 Small,
                 Left,
                 t().soft,
@@ -299,7 +273,7 @@ impl Settings {
             if !expanded {
                 c.text(
                     &summary(&group),
-                    rect(292., y, 238., 36.),
+                    rect(LEFT + 236., y, WIDTH - 252., 36.),
                     Small,
                     Right,
                     if group.iter().any(|it| hot(it)) {
@@ -315,22 +289,28 @@ impl Settings {
             for it in group {
                 let alert = hot(it);
                 if alert {
-                    c.fill(rect(160., y, 378., 32.), 6., t().warn_surface);
+                    c.fill(rect(LEFT + 6., y, WIDTH - 12., 32.), 6., t().warn_surface);
                 }
-                c.symbol(it.symbol, rect(168., y + 10., 12., 12.), t().soft);
+                c.symbol(it.symbol, rect(LEFT + 14., y + 9., 14., 14.), t().soft);
                 let label = present_metric(it.key);
-                let w = c.measure(label, Label, 8192.).0.min(130.);
-                c.text(label, rect(188., y, w + 2., 32.), Label, Left, t().text);
+                let w = c.measure(label, Label, 8192.).0.min(170.);
+                c.text(
+                    label,
+                    rect(LEFT + 36., y, w + 2., 32.),
+                    Label,
+                    Left,
+                    t().text,
+                );
                 c.text(
                     &it.source,
-                    rect(196. + w, y, 205. - w, 32.),
+                    rect(LEFT + 48. + w, y, 318. - w, 32.),
                     Small,
                     Left,
-                    t().disabled,
+                    t().faint,
                 );
                 c.text(
                     &reading(it.value, it.ty),
-                    rect(405., y, 71., 32.),
+                    rect(LEFT + 370., y, 90., 32.),
                     if it.value.is_some() { Heading } else { Small },
                     Right,
                     if alert {
@@ -341,16 +321,23 @@ impl Settings {
                         t().text
                     },
                 );
-                for (x, action) in [(482., Op::Pin(it.index)), (508., Op::More(it.index))] {
+                for (x, action) in [
+                    (LEFT + 472., Op::Pin(it.index)),
+                    (LEFT + 500., Op::More(it.index)),
+                ] {
                     let r = rect(x, y + 3., 26., 26.);
                     hits.push((r, action));
                     if over(f, r) {
-                        c.fill(r, 6., t().selected);
+                        c.fill(r, t().control_radius, t().hover);
                     }
                 }
-                pin(c, 487., y + 8., pins.contains(it.key));
+                pin(c, LEFT + 477., y + 8., pins.contains(it.key));
                 for j in 0..3 {
-                    c.fill(rect(514.5 + j as f32 * 5., y + 14.5, 3., 3.), 1.5, t().soft);
+                    c.fill(
+                        rect(LEFT + 506.5 + j as f32 * 5., y + 14.5, 3., 3.),
+                        1.5,
+                        t().soft,
+                    );
                 }
                 y += 32.;
             }
@@ -358,7 +345,7 @@ impl Settings {
         }
         c.text(
             "按硬件分组 · ⋯ 菜单可编辑、排序和删除 · 图钉 = 悬浮窗精简态显示",
-            rect(LEFT, y + 4., WIDTH, 36.),
+            rect(LEFT + 4., y, WIDTH - 8., 36.),
             Hint,
             Left,
             t().soft,

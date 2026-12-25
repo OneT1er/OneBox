@@ -206,7 +206,7 @@ impl Picker {
     }
     fn draw_list(&mut self, c: &Canvas, f: Frame) {
         let search = rect(16., 48., 390., 32.);
-        field(c, f, search, "");
+        ui::field(c, search, "", "", over(f, search));
         c.text("\u{e721}", rect(21., 48., 21., 32.), Icon, Center, t().soft);
         let empty = self.query.is_empty();
         c.text(
@@ -221,7 +221,7 @@ impl Picker {
             if empty { t().disabled } else { t().text },
         );
         let ty = rect(414., 48., 170., 32.);
-        c.fill(ty, 6., t().raised);
+        ui::field(c, ty, "", "", over(f, ty));
         c.text(
             &self.type_label(self.ty),
             rect(425., 48., 133., 32.),
@@ -266,7 +266,8 @@ impl Picker {
             let r = rect(16., y, 132., 36.);
             let active = i == self.group;
             if active || over(f, r) {
-                c.fill(r, 8., if active { t().raised } else { t().card });
+                let fill = if active { t().selected } else { t().hover };
+                c.fill(r, t().control_radius, fill);
             }
             if active {
                 c.fill(rect(26., y + 15., 6., 6.), 3., t().primary);
@@ -294,7 +295,7 @@ impl Picker {
         self.limit = (extent - height).max(0.);
         self.offset = self.offset.min(self.limit);
         let list = rect(156., LIST_TOP, 428., height);
-        c.fill(list, 9., t().card);
+        ui::card(c, list);
         if visible.is_empty() {
             c.text(
                 if all[0] == 0 {
@@ -325,9 +326,10 @@ impl Picker {
                     hit.bottom = hit.bottom.min(LIST_BOTTOM);
                     self.hits.push((hit, Action::Pick(i)));
                     if over(f, r) || checked {
-                        c.fill(r, 6., if checked { t().active } else { t().raised });
+                        let fill = if checked { t().active } else { t().hover };
+                        c.fill(r, t().control_radius, fill);
                     }
-                    pages::checkbox(c, 168., mid, checked);
+                    ui::checkbox(c, 168., mid, checked);
                 } else {
                     c.symbol("Success", rect(168., mid - 8., 16., 16.), t().disabled);
                 }
@@ -403,13 +405,13 @@ impl Picker {
             } else {
                 format!("当前暂不可用 — {}", source(id))
             };
-            c.fill(r, 6., t().raised);
+            c.fill(r, t().control_radius, t().raised);
             c.text(&title, rect(24., 206., 348., 32.), Label, Left, t().text);
             c.symbol("ChevronDown", rect(382., 216., 12., 12.), t().soft);
             self.hits.push((r, Action::Sensor));
             (rect(16., 68., 388., 32.), 16., 136.)
         } else {
-            c.fill(rect(16., 426., 568., 110.), 9., t().card);
+            ui::card(c, rect(16., 426., 568., 110.));
             let title = choice.map_or_else(
                 || "勾选传感器后可修改显示名称和图标".into(),
                 |s| format!("编辑 · {}", source(&s.id)),
@@ -417,7 +419,7 @@ impl Picker {
             c.text(&title, rect(28., 432., 544., 25.), Label, Left, t().soft);
             (rect(28., 459., 544., 30.), 28., 496.)
         };
-        field(c, f, name, choice.map_or("", |p| &p.name));
+        ui::field(c, name, choice.map_or("", |p| &p.name), "", over(f, name));
         if choice.is_some() {
             self.hits.push((name, Action::Name));
         }
@@ -426,7 +428,8 @@ impl Picker {
             let area = rect(x, y, 34., 32.);
             let active = choice.is_some_and(|v| v.icon == *id);
             if active || over(f, area) {
-                c.fill(area, 6., if active { t().primary } else { t().raised });
+                let fill = if active { t().outline } else { t().raised };
+                c.fill(area, t().control_radius, fill);
             }
             c.symbol(
                 symbol,
@@ -470,7 +473,7 @@ impl Picker {
             );
             self.hits.push((save, Action::Accept));
         } else {
-            c.fill(save, 6., t().raised);
+            c.fill(save, t().button_radius, t().raised);
             c.text("确认添加", save, Label, Center, t().disabled);
         }
     }

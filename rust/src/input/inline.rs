@@ -56,7 +56,7 @@ fn run(
         "OneBox.Edit",
         WS_EX_TOOLWINDOW,
         WS_POPUP,
-        move |_, msg, wp, _| unsafe {
+        move |hwnd, msg, wp, _| unsafe {
             match msg {
                 WM_COMMAND if wp.0 >> 16 == EN_CHANGE as usize => {
                     notify.set(true);
@@ -77,7 +77,7 @@ fn run(
                     };
                     SetDCBrushColor(dc, COLORREF(theme::bgr(t().primary)));
                     FillRect(dc, &area, brush);
-                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().bg)));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().well)));
                     FillRect(
                         dc,
                         &RECT {
@@ -93,9 +93,15 @@ fn run(
                 WM_CTLCOLOREDIT => {
                     let dc = HDC(wp.0 as *mut _);
                     SetTextColor(dc, COLORREF(theme::bgr(t().text)));
-                    SetBkColor(dc, COLORREF(theme::bgr(t().bg)));
-                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().bg)));
+                    SetBkColor(dc, COLORREF(theme::bgr(t().well)));
+                    SetDCBrushColor(dc, COLORREF(theme::bgr(t().well)));
                     Some(LRESULT(GetStockObject(DC_BRUSH).0 as isize))
+                }
+                // `redraw_all` sends this after a theme change.
+                WM_TIMER => {
+                    let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+                    let _ = RedrawWindow(Some(hwnd), None, None, flags);
+                    Some(LRESULT(0))
                 }
                 WM_CLOSE => {
                     exit.set(true);
