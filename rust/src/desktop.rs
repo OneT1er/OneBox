@@ -1,4 +1,5 @@
 use crate::{audio::Device, prefs};
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::*,
@@ -85,40 +86,102 @@ fn icon() -> Result<HICON> {
     }
 }
 
+const TRAY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct TrayRegistration {
+    next_check: Option<Instant>,
+    failures: u8,
+}
+impl TrayRegistration {
+    fn record(&mut self, now: Instant, success: bool) {
+        let delay = if success {
+            self.failures = 0;
+            TRAY_CHECK_INTERVAL
+        } else {
+            let delay = (1u64 << self.failures.min(5)).min(30);
+            self.failures = self.failures.saturating_add(1);
+            Duration::from_secs(delay)
+        };
+        self.next_check = Some(now + delay);
+    }
+    fn due(&self, now: Instant) -> bool {
+        self.next_check.is_none_or(|at| now >= at)
+    }
+}
+
 pub struct Tray {
     data: NOTIFYICONDATAW,
     pub taskbar_created: u32,
+    registration: TrayRegistration,
 }
 impl Tray {
-    pub fn new(hwnd: HWND) -> Result<Self> {
+    pub fn new(hwnd: HWND) -> Self {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
             uCallbackMessage: TRAY_MESSAGE,
-            hIcon: icon()?,
             ..Default::default()
         };
         for (dest, c) in data.szTip.iter_mut().zip("OneBox".encode_utf16()) {
             *dest = c;
         }
-        let tray = Self {
+        // Keep the window message and icon alive even if Explorer isn't ready at logon.
+        let mut tray = Self {
             data,
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            registration: TrayRegistration::default(),
         };
-        tray.add()?;
-        Ok(tray)
+        tray.register();
+        tray
     }
-    pub fn add(&self) -> Result<()> {
-        unsafe { Shell_NotifyIconW(NIM_ADD, &self.data).ok() }
+    fn identifier(&self) -> NOTIFYICONIDENTIFIER {
+        NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: self.data.hWnd,
+            uID: self.data.uID,
+            ..Default::default()
+        }
+    }
+    pub fn check_if_due(&mut self, now: Instant) {
+        if self.registration.due(now) {
+            self.ensure_registered();
+        }
+    }
+    pub fn ensure_registered(&mut self) -> bool {
+        // A successful NIM_ADD isn't permanent. A TaskbarCreated broadcast can
+        // be missed while the panel is processing another window message.
+        if self.registration.failures == 0
+            && unsafe { Shell_NotifyIconGetRect(&self.identifier()).is_ok() }
+        {
+            self.registration.record(Instant::now(), true);
+            return true;
+        }
+        self.register()
+    }
+    pub fn register(&mut self) -> bool {
+        if self.data.hIcon.is_invalid() {
+            self.data.hIcon = icon().unwrap_or_default();
+        }
+        // A late TaskbarCreated can arrive after the timer already restored the icon.
+        let success = !self.data.hIcon.is_invalid()
+            && unsafe {
+                Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+                    || Shell_NotifyIconW(NIM_MODIFY, &self.data).as_bool()
+            };
+        self.registration.record(Instant::now(), success);
+        success
     }
 }
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
-            let _ = DestroyIcon(self.data.hIcon);
+            if !self.data.hIcon.is_invalid() {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+                let _ = DestroyIcon(self.data.hIcon);
+            }
         }
     }
 }
@@ -216,3 +279,79 @@ pub fn open(path: &str) -> Result<()> {
 }
 
 pub use keys::Hotkeys;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_retries_back_off_and_keep_trying_while_explorer_is_unavailable() {
+        let mut registration = TrayRegistration::default();
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            registration.record(now, false);
+            now += Duration::from_secs(seconds);
+            assert!(!registration.due(now - Duration::from_millis(1)));
+            assert!(registration.due(now));
+        }
+    }
+
+    #[test]
+    fn tray_recovery_cancels_pending_retry_and_resets_backoff() {
+        let mut registration = TrayRegistration::default();
+        let now = Instant::now();
+        registration.record(now, false);
+        // TaskbarCreated succeeds before the first retry is due.
+        registration.record(now, true);
+        assert!(!registration.due(now + Duration::from_secs(1)));
+        assert!(registration.due(now + TRAY_CHECK_INTERVAL));
+        registration.record(now, false);
+        assert!(registration.due(now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    #[ignore = "Temporarily registers a notification icon on a Windows desktop"]
+    fn tray_timer_restores_a_missing_shell_icon() -> Result<()> {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("OneBox tray test"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            let mut tray = Tray::new(hwnd);
+            let id = tray.identifier();
+            Shell_NotifyIconGetRect(&id)?;
+            // Explorer may lose the icon without delivering TaskbarCreated.
+            Shell_NotifyIconW(NIM_DELETE, &tray.data).ok()?;
+            assert!(Shell_NotifyIconGetRect(&id).is_err());
+            tray.check_if_due(Instant::now() + TRAY_CHECK_INTERVAL);
+            Shell_NotifyIconGetRect(&id)?;
+
+            // Also cover an explicit registration failure.
+            Shell_NotifyIconW(NIM_DELETE, &tray.data).ok()?;
+            let now = Instant::now();
+            tray.registration.record(now, false);
+            tray.check_if_due(now);
+            assert!(Shell_NotifyIconGetRect(&id).is_err());
+            tray.check_if_due(now + Duration::from_secs(1));
+            Shell_NotifyIconGetRect(&id)?;
+            assert!(tray.register());
+            // Hiding the panel must repair a lost icon immediately.
+            Shell_NotifyIconW(NIM_DELETE, &tray.data).ok()?;
+            assert!(tray.ensure_registered());
+            Shell_NotifyIconGetRect(&id)?;
+            drop(tray);
+            assert!(Shell_NotifyIconGetRect(&id).is_err());
+            DestroyWindow(hwnd)
+        }
+    }
+}

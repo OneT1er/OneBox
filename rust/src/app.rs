@@ -97,7 +97,7 @@ fn theme_choice() -> usize {
     let saved = prefs::get(theme::PREF);
     theme::CHOICES
         .iter()
-        .position(|(value, _, _)| Some(*value) == saved.as_deref())
+        .position(|(value, _)| Some(*value) == saved.as_deref())
         .unwrap_or(0)
 }
 
@@ -239,7 +239,7 @@ impl App {
                     Err(_) => self.note("未能加载剪贴板历史，原文件已保留"),
                 }
             }
-            self.tray = Tray::new(self.hwnd).ok();
+            self.tray = Some(Tray::new(self.hwnd));
             self.sync_drop_target();
         }
         self.refresh_slow();
@@ -601,6 +601,9 @@ impl App {
             }
         }
         let now = Instant::now();
+        if let Some(tray) = &mut self.tray {
+            tray.check_if_due(now);
+        }
         let mut redraw = self.panel.tick(now);
         redraw |= self.view.poll_tooltip();
         let mut progress = None;
@@ -878,8 +881,12 @@ impl App {
         }
     }
     fn hide(&mut self) {
-        if self.tray.is_none() {
+        let Some(tray) = &mut self.tray else {
             self.exit(0);
+            return;
+        };
+        if !tray.ensure_registered() {
+            self.note("系统托盘暂不可用，正在重试");
             return;
         }
         self.visible = false;
@@ -1220,12 +1227,8 @@ impl App {
             Command::Themes => {
                 let mut menu = Popup::new()?;
                 let current = theme_choice();
-                for (i, (value, name, detail)) in theme::CHOICES.into_iter().enumerate() {
-                    menu.item(
-                        &format!("{name} · {detail}"),
-                        i == current,
-                        Command::Theme(value),
-                    )?;
+                for (i, (value, name)) in theme::CHOICES.into_iter().enumerate() {
+                    menu.item(name, i == current, Command::Theme(value))?;
                 }
                 if let Some(choice) = menu.pick(self.hwnd) {
                     self.command(choice)?;
@@ -1244,8 +1247,6 @@ impl App {
                 let key = modules::pref(id);
                 prefs::set(&key, 0)?;
                 self.apply_settings(&[key])?;
-                let name = modules::find(id).map_or(id, |m| m.name);
-                self.note(format!("已隐藏「{name}」，可在板块设置中恢复"));
             }
         }
         Ok(())
@@ -1552,8 +1553,8 @@ impl App {
                 .as_ref()
                 .is_some_and(|t| t.taskbar_created == msg && msg != 0) =>
             {
-                if let Some(t) = &self.tray {
-                    t.add()?;
+                if let Some(tray) = &mut self.tray {
+                    tray.register();
                 }
             }
             _ => return Ok(None),

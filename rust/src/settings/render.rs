@@ -55,24 +55,16 @@ impl<'a> Painter<'a> {
             c.text(section.caption, r, Heading, Left, t().soft);
             self.y += 26.;
         }
-        let rows: Vec<_> = section
-            .rows
-            .iter()
-            .map(|row| {
-                let detail = self.ui.detail(row);
-                let h = self.height(row, &detail);
-                (row, detail, h)
-            })
-            .collect();
-        let total = rows.iter().map(|r| r.2).sum();
+        let heights: Vec<_> = section.rows.iter().map(|row| self.height(row)).collect();
+        let total = heights.iter().sum();
         ui::card(c, rect(LEFT, self.y, WIDTH, total));
-        for (n, (row, detail, h)) in rows.iter().enumerate() {
+        for (n, (row, h)) in section.rows.iter().zip(heights).enumerate() {
             if n > 0 {
                 let x = if row.icon.is_empty() { PAD } else { 48. };
                 ui::divider(c, LEFT + x, self.y, WIDTH - x);
             }
             let start = self.hits.len();
-            self.row(first + n, row, detail, *h);
+            self.row(first + n, row, h);
             if !row.parent.is_empty() && self.ui.read(row.parent) != "1" {
                 self.hits.truncate(start);
                 let r = rect(LEFT + 2., self.y + 2., WIDTH - 4., h - 4.);
@@ -86,26 +78,30 @@ impl<'a> Painter<'a> {
             c.text(section.footnote, r, Hint, Left, t().soft);
             self.y += h + 8.;
         }
-        self.y += 18.;
+        self.y += 14.;
     }
     fn label_width(&self, row: &Row) -> f32 {
         let icon = if row.icon.is_empty() { 0. } else { 32. };
         WIDTH - PAD * 2. - icon - control_width(row.kind) - 12.
     }
-    fn height(&self, row: &Row, detail: &str) -> f32 {
+    fn height(&self, row: &Row) -> f32 {
         let least = match row.kind {
-            Kind::Theme => return 146.,
+            Kind::Theme => return 130.,
             Kind::Paragraph => 88.,
             _ => 44.,
         };
-        if detail.is_empty() {
+        if row.detail.is_empty() {
             return least;
         }
-        let h = self.canvas.measure(detail, Hint, self.label_width(row)).1;
+        let h = self
+            .canvas
+            .measure(row.detail, Hint, self.label_width(row))
+            .1;
         (h + 38.).max(least)
     }
-    fn row(&mut self, i: usize, row: &Row, detail: &str, h: f32) {
+    fn row(&mut self, i: usize, row: &Row, h: f32) {
         let (c, f, y) = (self.canvas, self.frame, self.y);
+        let detail = row.detail;
         if row.kind == Kind::Theme {
             return self.themes(y);
         }
@@ -219,22 +215,25 @@ impl<'a> Painter<'a> {
         self.hits.push((r, Op::Field(i)));
     }
     fn scale(&mut self, value: &str, mid: f32) {
-        let (c, pct) = (self.canvas, self.ui.pct);
+        let c = self.canvas;
         let auto = value.parse::<f32>().unwrap_or_default() == 0.;
+        let pct = if auto {
+            let m = desktop::monitor(self.ui.owner).rcMonitor;
+            let scale = crate::panel::scale(96, m.right - m.left, m.bottom - m.top, None);
+            (scale * 100.).round() as u32
+        } else {
+            self.ui.pct
+        };
         let track = scale_track(mid);
-        ui::slider(c, track, (pct as f32 - 80.) / 120., over(self.frame, track));
+        let fraction = pct.saturating_sub(80) as f32 / 120.;
+        ui::slider(c, track, fraction, over(self.frame, track));
         if auto {
             c.dim(rect(track.left - 2., mid - 15., 124., 30.), t().card);
         } else {
             self.hits.push((track, Op::Slider));
         }
-        let text = if auto {
-            "自动".into()
-        } else {
-            format!("{pct}%")
-        };
         let r = rect(track.right + 4., mid - 12., 44., 24.);
-        c.text(&text, r, Label, Right, t().text);
+        c.text(&format!("{pct}%"), r, Label, Right, t().text);
         let r = rect(RIGHT - 78., mid - 12., 36., 24.);
         c.text("自动", r, Small, Right, t().soft);
         ui::switch(c, RIGHT - ui::SWITCH.0, mid, auto);
@@ -313,10 +312,10 @@ impl<'a> Painter<'a> {
         let current = self.ui.read(theme::PREF);
         let light = prefs::system_light();
         let w = (WIDTH - PAD * 2. - 36.) / 4.;
-        for (n, (value, label, caption)) in theme::CHOICES.iter().enumerate() {
+        for (n, (value, label)) in theme::CHOICES.iter().enumerate() {
             let p = theme::resolve(Some(value), light);
             let r = rect(LEFT + PAD + n as f32 * (w + 12.), y + 16., w, 76.);
-            let area = rect(r.left, r.top, w, 116.);
+            let area = rect(r.left, r.top, w, 102.);
             let on = current == *value;
             if on || over(self.frame, area) {
                 let ring = if on { t().primary } else { t().outline };
@@ -339,8 +338,6 @@ impl<'a> Painter<'a> {
             let font = if on { Heading } else { Label };
             let r = rect(r.left, r.bottom + 7., w, 18.);
             c.text(label, r, font, Center, t().text);
-            let r = rect(r.left, r.bottom, w, 16.);
-            c.text(caption, r, Small, Center, t().soft);
             self.hits.push((area, Op::Theme(n)));
         }
     }
@@ -439,14 +436,10 @@ impl Settings {
         }
         let r = rect(LEFT, 10., 300., 32.);
         c.text(PAGES[self.tab].title, r, Number, Left, t().text);
-        if self.tab == 2 {
-            let (label, tone) = if self.installed {
-                ("OneBoxSvc 已接管特权清理", ui::Tone::Success)
-            } else {
-                ("OneBoxSvc 未安装", ui::Tone::Warn)
-            };
+        if self.tab == 2 && !self.installed {
+            let label = "OneBoxSvc 未安装";
             let w = c.measure(label, Small, 240.).0 + 14.;
-            ui::tag(c, f.width - 48. - w, 26., label, tone);
+            ui::tag(c, f.width - 48. - w, 26., label, ui::Tone::Warn);
         }
         f.close_button(c);
     }

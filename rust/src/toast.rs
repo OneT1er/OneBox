@@ -101,7 +101,7 @@ impl Card {
                 );
                 if self.compact {
                     c.text(
-                        "点击打开文件夹",
+                        &file.app,
                         rect(x, top + 19., w - x - 40., 17.),
                         Small,
                         Left,

@@ -296,13 +296,6 @@ impl Content for Chart {
         let (from, to) = self.bounds();
         if self.zoom.is_some() {
             c.text(
-                "按住左键左右拖动 · 滚轮缩放",
-                rect(590., 0., 220., 40.),
-                Hint,
-                Right,
-                t().soft,
-            );
-            c.text(
                 &format!("{} – {}", clock(from), clock(to)),
                 rect(598., 40., RESET_X - 602., 34.),
                 Small,
@@ -312,7 +305,7 @@ impl Content for Chart {
             f.button(c, rect(RESET_X, 42., 88., 30.), "恢复实时", false);
         } else {
             c.text(
-                &format!("每 {} 秒采样 · 悬停读数 · 滚轮缩放", self.interval),
+                &format!("每 {} 秒采样", self.interval),
                 rect(600., 40., 246., 34.),
                 Hint,
                 Right,

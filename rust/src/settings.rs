@@ -372,18 +372,6 @@ impl Settings {
         }
         self.read(key).to_owned()
     }
-    fn detail(&self, row: &Row) -> String {
-        match row.key.as_str() {
-            "WindowScale.Factor" => {
-                let m = desktop::monitor(self.owner).rcMonitor;
-                let scale = crate::panel::scale(96, m.right - m.left, m.bottom - m.top, None);
-                format!("自动时为 {:.0}%", scale * 100.)
-            }
-            "AutoStart.Enabled" if self.installed => "登录后在托盘中运行 · OneBoxSvc 已安装".into(),
-            "AutoStart.Enabled" => "登录后在托盘中运行 · OneBoxSvc 未安装，将使用注册表启动".into(),
-            _ => row.detail.into(),
-        }
-    }
     fn change(&mut self, f: Frame, i: usize, area: Rect) -> Result<()> {
         let (key, kind) = (self.row(i).key.clone(), self.row(i).kind);
         let old = self.read(&key);
@@ -864,6 +852,12 @@ mod tests {
         render(&mut ui);
         click(&mut ui, Op::Clear(0));
         assert_eq!(ui.read("Clipboard.Hotkey"), "0");
+        ui.switch(0);
+        render(&mut ui);
+        for (index, (value, _)) in theme::CHOICES.iter().enumerate() {
+            click(&mut ui, Op::Theme(index));
+            assert_eq!(ui.read(theme::PREF), *value);
+        }
     }
     #[test]
     fn a_change_is_kept_across_tabs_and_an_unchanged_value_is_not_applied() {

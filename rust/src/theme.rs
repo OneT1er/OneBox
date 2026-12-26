@@ -207,12 +207,12 @@ pub static APPLE_DARK: Theme = Theme {
 static ALL: [&Theme; 3] = [&VIOLET, &APPLE_LIGHT, &APPLE_DARK];
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// What the user can pick, in display order: (saved value, label, caption).
-pub const CHOICES: [(&str, &str, &str); 4] = [
-    ("violet", "紫影", "深色 · 经典"),
-    ("apple", "苹果", "跟随系统"),
-    ("apple-light", "苹果浅色", "始终浅色"),
-    ("apple-dark", "苹果深色", "始终深色"),
+/// Stable preference values and the shared settings/menu labels.
+pub const CHOICES: [(&str, &str); 4] = [
+    ("violet", "紫影"),
+    ("apple", "跟随系统"),
+    ("apple-light", "浅色"),
+    ("apple-dark", "深色"),
 ];
 
 /// The theme in use on this frame.
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(resolve(Some("apple"), false).id, "apple-dark");
         assert_eq!(resolve(Some("apple-light"), false).id, "apple-light");
         assert_eq!(resolve(Some("apple-dark"), true).id, "apple-dark");
-        for (id, _, _) in CHOICES {
+        for (id, _) in CHOICES {
             assert!(ALL.iter().any(|t| t.id.starts_with(id)));
         }
     }

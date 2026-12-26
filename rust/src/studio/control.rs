@@ -67,7 +67,7 @@ impl Controller {
             config: Config::load(),
             wanted: false,
             running: false,
-            status: "未共享".into(),
+            status: String::new(),
             meters: Default::default(),
             window: None,
             equalizer: None,

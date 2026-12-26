@@ -91,7 +91,7 @@ impl Content for Equalizer {
         let state = self.state.borrow();
         let s = &state.config;
         c.text(
-            "拖动圆点调整增益，范围 −12 到 +12 dB，只影响人声。",
+            "人声增益  −12 至 +12 dB",
             rect(16., 44., 520., 28.),
             Small,
             Left,

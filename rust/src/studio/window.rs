@@ -336,35 +336,26 @@ impl Window {
             Left,
             if stuck { t().warn } else { t().text },
         );
-        c.text(
-            if m.slow {
-                "处理较慢，可把降噪切换到节能"
-            } else if ctrl.wanted {
-                "关闭窗口后仍会继续共享"
-            } else {
-                "通话软件的麦克风请选择 CABLE Output"
-            },
-            rect(28., 294., 272., 22.),
-            Hint,
-            Left,
-            if m.slow { t().warn } else { t().soft },
-        );
+        if m.slow || ctrl.wanted {
+            c.text(
+                if m.slow {
+                    "处理较慢，可把降噪切换到节能"
+                } else {
+                    "关闭窗口后仍会继续共享"
+                },
+                rect(28., 294., 272., 22.),
+                Hint,
+                Left,
+                if m.slow { t().warn } else { t().soft },
+            );
+        }
     }
     fn draw_soundboard(&mut self, c: &Canvas, f: Frame, ctrl: &Controller) {
         let sounds = &ctrl.config.sound_effects;
         ui::card(c, rect(16., 340., 296., 284.));
         c.text("音效板", rect(28., 350., 66., 28.), Heading, Left, t().text);
         if sounds.is_empty() {
-            let title = "还没有音效";
-            c.text(title, rect(28., 436., 272., 24.), Heading, Center, t().text);
-            c.text(
-                "添加本地音频，单击或按快捷键播放",
-                rect(28., 460., 272., 22.),
-                Small,
-                Center,
-                t().soft,
-            );
-            self.button(c, f, rect(114., 492., 100., 30.), "添加音效", Action::Add);
+            self.button(c, f, rect(114., 466., 100., 30.), "添加音效", Action::Add);
         } else {
             self.button(c, f, rect(96., 350., 56., 28.), "添加", Action::Add);
             let stop = "停止 Ctrl+Shift+0";

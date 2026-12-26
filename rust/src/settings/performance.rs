@@ -217,7 +217,7 @@ impl Settings {
         if items.is_empty() {
             ui::card(c, rect(LEFT, y, WIDTH, 44.));
             c.text(
-                "暂无指标，点击上方「添加」选择传感器",
+                "暂无监控指标",
                 rect(LEFT + 16., y, 480., 44.),
                 Label,
                 Left,

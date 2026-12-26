@@ -36,24 +36,15 @@ fn general() -> Vec<Section> {
             ],
         ),
         section(
-            "窗口",
+            "窗口与启动",
             vec![
+                toggle("开机自启", "AutoStart.Enabled", prefs::starts()),
                 toggle("窗口置顶", "Topmost", false),
-                toggle("锁定位置", "LockPosition", false).detail("锁定后切换分辨率也不会移动窗口"),
-            ],
-        ),
-        section(
-            "自动折叠",
-            vec![
+                toggle("锁定位置", "LockPosition", false),
                 toggle("启用自动折叠", "AutoCollapse", true),
-                number("鼠标离开后折叠", "AutoCollapseDelay", (0, 86400), "秒", 8)
-                    .detail("0 表示立即折叠"),
+                number("鼠标离开后折叠", "AutoCollapseDelay", (0, 86400), "秒", 8),
                 toggle("手动折叠后仍允许悬停展开", "AutoExpandAfterManual", false),
             ],
-        ),
-        section(
-            "启动",
-            vec![toggle("开机自启", "AutoStart.Enabled", prefs::starts())],
         ),
     ]
 }
@@ -66,24 +57,18 @@ fn module_list(order: &[&'static str]) -> Vec<Section> {
                 .enumerate()
                 .map(|(i, m)| {
                     let kind = Kind::Module(i, m.id != modules::TOOLS);
-                    Row::new(m.name, &modules::pref(m.id), kind, 1)
-                        .detail(m.summary)
-                        .icon(m.icon)
+                    Row::new(m.name, &modules::pref(m.id), kind, 1).icon(m.icon)
                 })
                 .collect(),
         )
-        .footnote("用箭头调整显示顺序。关闭板块会同时停用对应的后台功能和快捷键。"),
+        .footnote("关闭板块也会停用对应的后台功能和快捷键。"),
         section(
             "快捷操作",
             modules::shortcuts()
-                .map(|m| {
-                    toggle(m.name, &modules::pref(m.id), true)
-                        .detail(m.summary)
-                        .icon(m.icon)
-                })
+                .map(|m| toggle(m.name, &modules::pref(m.id), true).icon(m.icon))
                 .collect(),
         )
-        .footnote("「截图文件夹」只控制入口，截图功能在「截图」页设置。"),
+        .footnote("隐藏截图文件夹不影响截图。"),
         section(
             "快捷键",
             vec![
@@ -94,16 +79,6 @@ fn module_list(order: &[&'static str]) -> Vec<Section> {
     ]
 }
 fn memory() -> Vec<Section> {
-    const TIPS: [&str; machine::CLEAN_AREAS.len()] = [
-        "释放各进程的工作集（已加载到物理内存的代码与数据），把未使用的页面交还系统。",
-        "归还系统文件缓存：Windows 用来加速文件读取的内存被释放回可用池。",
-        "只清理低优先级的 standby 页（影响小、释放慢但稳定）。",
-        "清空整个 standby（备用）列表，包括所有优先级缓存的页面。",
-        "把已修改但尚未写回磁盘的脏页刷盘后转入可用列表。",
-        "Windows 8.1 及以上：归还注册表配置单元的缓存内存。",
-        "Windows 10 及以上：合并相同内容的物理内存页（内存压缩 / 共享）。",
-    ];
-    let areas = machine::CLEAN_AREAS.iter().zip(TIPS);
     vec![
         section(
             "自动清理",
@@ -115,16 +90,19 @@ fn memory() -> Vec<Section> {
                 toggle("定时清理", "AutoCleanByTime", true),
                 number("清理间隔", "AutoCleanMinutes", (1, 525600), "分钟", 30)
                     .needs("AutoCleanByTime"),
-                toggle("自动清理时允许危险项", "AutoCleanAllowFreezes", false)
-                    .detail("关闭时，自动清理会跳过下方标了「可能卡顿」的区域")
-                    .tag("可能卡顿", Tone::Warn),
+                toggle(
+                    "自动清理时包含可能卡顿的区域",
+                    "AutoCleanAllowFreezes",
+                    false,
+                ),
             ],
         ),
         section(
             "要清理的内存区域",
-            areas
-                .map(|(&(key, name, flag), tip)| {
-                    let row = toggle(name, key, flag & machine::DISRUPTIVE == 0).detail(tip);
+            machine::CLEAN_AREAS
+                .iter()
+                .map(|&(key, name, flag)| {
+                    let row = toggle(name, key, flag & machine::DISRUPTIVE == 0);
                     if machine::disruptive_option(key) {
                         row.tag("可能卡顿", Tone::Warn)
                     } else {
@@ -153,8 +131,7 @@ fn translation() -> Vec<Section> {
         section(
             "快捷键",
             vec![
-                Row::new("翻译剪贴板文本", "", Kind::ReadOnly, "Ctrl+Shift+T")
-                    .detail("全局快捷键，固定"),
+                Row::new("翻译剪贴板文本", "", Kind::ReadOnly, "Ctrl+Shift+T"),
                 shortcut("框选图片翻译", "Screenshot.ImageTranslateHotkey"),
             ],
         ),
@@ -173,8 +150,7 @@ fn screenshot() -> Vec<Section> {
         section(
             "截图通知",
             vec![
-                Row::new("弹出位置", "Screenshot.ToastPosition", Kind::Corner, 0)
-                    .detail("显示在截图时前台应用所在屏幕，悬停时暂停关闭"),
+                Row::new("弹出位置", "Screenshot.ToastPosition", Kind::Corner, 0),
                 number(
                     "显示时间",
                     "Screenshot.ToastDurationSeconds",
@@ -182,24 +158,19 @@ fn screenshot() -> Vec<Section> {
                     "秒",
                     5,
                 ),
-                toggle("缩略版通知", "Screenshot.ToastCompact", false)
-                    .detail("小缩略图，更少占屏"),
-                toggle(
-                    "避免通知被再次截图截入",
-                    "Screenshot.ToastExcludeFromCapture",
-                    true,
-                )
-                .detail("启用系统截图排除，OneBox 再次截图前会关闭旧通知。部分游戏或第三方截图工具可能不支持排除。"),
-                Row::new("查看通知效果", "", Kind::PreviewToast, "预览通知"),
+                toggle("缩略版通知", "Screenshot.ToastCompact", false),
+                toggle("截图时隐藏通知", "Screenshot.ToastExcludeFromCapture", true)
+                    .detail("部分游戏和第三方截图工具可能不支持。"),
+                Row::new("通知效果", "", Kind::PreviewToast, "预览"),
             ],
         ),
         section(
             "Game Bar 截图回退",
             vec![
-                toggle("启用 Game Bar 截图回退", GAME, false).detail("用于 HDR 和全屏游戏"),
+                toggle("用于 HDR 和全屏游戏", GAME, false),
                 Row::new("截图读取位置", "Screenshot.GameBarDir", Kind::Path, "").needs(GAME),
                 shortcut("Game Bar 截图快捷键", "Screenshot.GameBarHotkey")
-                    .detail("需与 Game Bar 使用相同快捷键，建议选择不含 Win 的组合。")
+                    .detail("需与 Game Bar 的设置一致。")
                     .needs(GAME),
             ],
         ),
@@ -207,20 +178,14 @@ fn screenshot() -> Vec<Section> {
             "外部截图接管",
             vec![
                 toggle(
-                    "启用外部截图接管（不模拟按键）",
+                    "自动归档外部截图",
                     "Screenshot.ExternalTakeoverEnabled",
                     false,
                 )
-                .detail("在游戏中按 Game Bar、Steam 或显卡工具的实体截图键，OneBox 会监听新图片、复制归档并弹出提示。支持子目录。"),
-                Row::new(
-                    "官方截图保存目录",
-                    "Screenshot.ExternalTakeoverDir",
-                    Kind::Path,
-                    "",
-                ),
+                .detail("复制来源目录及子目录中的新截图，保留原图。"),
+                Row::new("来源目录", "Screenshot.ExternalTakeoverDir", Kind::Path, ""),
             ],
-        )
-        .footnote("适合有反作弊的游戏。启用前请先选择实际的截图目录。"),
+        ),
     ]
 }
 fn clipboard() -> Vec<Section> {
@@ -246,13 +211,7 @@ fn performance() -> Vec<Section> {
 }
 fn studio() -> Vec<Section> {
     vec![
-        section(
-            "",
-            vec![
-                toggle("OneBox 启动后自动共享", STUDIO, false)
-                    .detail("悬浮窗的 OneMic 图标可打开音频工作台"),
-            ],
-        ),
+        section("", vec![toggle("OneBox 启动后自动共享", STUDIO, false)]),
         section(
             "全局快捷键",
             vec![
@@ -261,9 +220,9 @@ fn studio() -> Vec<Section> {
                 shortcut("切换 BGM", "AudioStudio.Hotkey.Music"),
                 shortcut("炸麦音效", "AudioStudio.Hotkey.Explode"),
                 shortcut("切换监听", "AudioStudio.Hotkey.Monitor"),
+                Row::new("停止音效", "", Kind::ReadOnly, "Ctrl+Shift+0"),
             ],
-        )
-        .footnote("音效板每条音效的快捷键在 OneMic 窗口里设置，Ctrl+Shift+0 停止音效。"),
+        ),
     ]
 }
 fn about() -> Vec<Section> {

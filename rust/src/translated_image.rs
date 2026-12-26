@@ -55,10 +55,7 @@ impl Translation {
             .map(str::to_owned)
             .collect();
         let checked = vec![false; lines.len()];
-        let status = format!(
-            "识别 {} 段 · 百度翻译 · Ctrl+滚轮缩放 · Esc 关闭",
-            lines.len()
-        );
+        let status = format!("识别 {} 段 · 百度翻译", lines.len());
         Self {
             raw,
             bitmap: None,

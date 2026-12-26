@@ -36,7 +36,6 @@ struct Menu {
     rows: Vec<Item>,
     rules: Vec<f32>,
     status: String,
-    memory_hint: String,
     height: f32,
     hidden: Vec<String>,
     /// Index of the saved theme.
@@ -87,8 +86,6 @@ impl Menu {
         let mut m = Self {
             height: if parts.is_empty() { 45. } else { 63. },
             status: parts.join(" · "),
-            memory_hint: memory
-                .map_or_else(|| "中键".into(), |percent| format!("{percent}% · 中键")),
             ..Default::default()
         };
         m.rules.push(m.height - 5.);
@@ -147,7 +144,7 @@ impl Menu {
                 .map(|name| Command::HideDevice(name.clone(), false)),
             Command::Themes => theme::CHOICES
                 .get(self.device?)
-                .map(|(value, _, _)| Command::Theme(value)),
+                .map(|(value, _)| Command::Theme(value)),
             action => Some(action.clone()),
         }
     }
@@ -304,12 +301,10 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
         if Some(i) == m.current {
             highlight(c, x, y, WIDTH);
         }
-        let (tint, hint) = match item.command {
-            Command::Show => (t().soft, "左键"),
-            Command::Clean => (t().primary, m.memory_hint.as_str()),
-            Command::Exit => (t().danger, ""),
-            Command::Themes => (t().soft, theme::CHOICES[m.theme].1),
-            _ => (t().soft, ""),
+        let tint = match item.command {
+            Command::Clean => t().primary,
+            Command::Exit => t().danger,
+            _ => t().soft,
         };
         if let Some(on) = item.checked {
             ui::switch(c, x + WIDTH - 51., y + 16., on);
@@ -328,9 +323,9 @@ fn paint(c: &Canvas, m: &Menu, l: &Layout) {
             },
         );
         let flyout = matches!(item.command, Command::Hidden | Command::Themes);
-        if !hint.is_empty() {
-            let w = if flyout { 82. } else { 100. };
-            c.text(hint, rect(x + 125., y, w, ROW), Small, Right, t().faint);
+        if matches!(item.command, Command::Themes) {
+            let r = rect(x + 125., y, 82., ROW);
+            c.text(theme::CHOICES[m.theme].1, r, Small, Right, t().faint);
         }
         if flyout {
             let a = x + WIDTH - 24.;
@@ -683,6 +678,7 @@ mod tests {
         assert!(m.selected().is_none());
         m.open_flyout();
         assert_eq!(m.count(), theme::CHOICES.len());
+        assert_eq!(m.children().unwrap(), ["紫影", "跟随系统", "浅色", "深色"]);
         m.move_selection(VK_END);
         assert!(matches!(m.selected(), Some(Command::Theme("apple-dark"))));
         let (y, h) = m.flyout().unwrap();

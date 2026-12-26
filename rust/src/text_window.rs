@@ -292,7 +292,7 @@ impl Editor {
         self.draw_source(c, &at, count);
         self.draw_result(c, &at);
         c.text(
-            "由百度翻译提供 · Ctrl+Shift+T 翻译剪贴板 · Tab 切换 · Esc 关闭",
+            "由百度翻译提供",
             rect(16., f.height - 34., f.width - 32., 32.),
             Hint,
             Center,
@@ -350,11 +350,7 @@ impl Editor {
         let foot = r.bottom - 44.;
         ui::divider(c, r.left + 12., foot, ui::width(r) - 24.);
         c.text(
-            if self.status.is_empty() {
-                "译文会显示在这里"
-            } else {
-                &self.status
-            },
+            &self.status,
             rect(
                 r.left + 12.,
                 foot,
@@ -435,7 +431,7 @@ impl Editor {
             if crate::settings::translation(f.hwnd)? {
                 self.from = language(FROM);
                 self.to = language(TO);
-                self.say("已保存设置");
+                self.say("");
             }
         } else if f.y < 40. {
             unsafe {
@@ -595,7 +591,7 @@ impl Editor {
                     match result {
                         Ok(out) => {
                             set(self.dst, &out.text)?;
-                            self.say("翻译完成");
+                            self.say("");
                         }
                         Err(e) => {
                             set(self.dst, &e)?;

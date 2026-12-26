@@ -32,7 +32,7 @@ fn filter_box() -> Rect {
     rect(192., 42., 156., 32.)
 }
 fn clear_box() -> Rect {
-    rect(284., 521., 64., 30.)
+    rect(264., 521., 84., 30.)
 }
 fn row_box(i: usize) -> Rect {
     rect(12., 82. + i as f32 * STEP, 336., 57.)
@@ -251,15 +251,14 @@ impl Panel {
         ui::segmented(c, r, &FILTERS, Some(self.list.filter), over);
     }
     fn draw_empty(&self) {
-        let (title, hint, action) = if self.empty() {
-            ("还没有记录", "复制文本或图片后会出现在这里", "关闭")
+        let (title, action) = if self.empty() {
+            ("暂无记录", "关闭")
         } else {
-            ("没有匹配的记录", "换个关键词，或查看全部记录", "查看全部")
+            ("没有匹配的记录", "查看全部")
         };
         let c = &self.canvas;
-        c.symbol("Clipboard", rect(166., 196., 28., 28.), t().faint);
-        c.text(title, rect(12., 234., 336., 24.), Heading, Center, t().text);
-        c.text(hint, rect(12., 258., 336., 22.), Small, Center, t().soft);
+        c.symbol("Clipboard", rect(166., 210., 28., 28.), t().faint);
+        c.text(title, rect(12., 248., 336., 24.), Heading, Center, t().text);
         self.frame.button(c, empty_action(), action, false);
     }
     fn draw_rows(&mut self) {
@@ -313,9 +312,7 @@ impl Panel {
                         c.picture(bitmap, r, 1., (0., 0.));
                     }
                     let x = x + 84.;
-                    c.text("图片", rect(x, y + 7., 196., 22.), Heading, Left, t().text);
-                    let hint = "单击复制图片";
-                    c.text(hint, rect(x, y + 28., 196., 20.), Small, Left, t().soft);
+                    c.text("图片", rect(x, y, 196., 56.), Heading, Left, t().text);
                 }
             }
         }
@@ -329,17 +326,18 @@ impl Panel {
     }
     fn draw_footer(&self) {
         let c = &self.canvas;
-        ui::divider(c, 1., 514., SIZE_DIP.0 - 2.);
-        c.text(
-            "↑↓ 选择 · Enter 复制 · 右键删除 · Esc 关闭",
-            rect(12., 514., 268., 44.),
-            Hint,
-            Left,
-            t().soft,
-        );
-        if !self.empty() {
+        let total = self.data.lock().unwrap().items.len();
+        if total > 0 {
+            ui::divider(c, 1., 514., SIZE_DIP.0 - 2.);
+            c.text(
+                &format!("共 {total} 条"),
+                rect(12., 514., 240., 44.),
+                Hint,
+                Left,
+                t().soft,
+            );
             let r = clear_box();
-            ui::button(c, r, "清空", ui::Kind::Danger, self.frame.on(r));
+            ui::button(c, r, "清空全部", ui::Kind::Danger, self.frame.on(r));
         }
     }
 
